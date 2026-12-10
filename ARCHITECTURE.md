@@ -12,7 +12,18 @@ An internal operations assistant should answer questions backed by structured bu
 
 ## Current design
 
-V0.1 uses `health.py` to return and print a health status. V0.2 will expose the same status as JSON from a FastAPI route. At this stage, a health response only needs to show that the program can respond. Dependency readiness checks make sense once the API has required dependencies.
+V0.2 runs FastAPI from `main.py`. The `GET /health` handler calls `health()` from `health.py` and returns its status as JSON. This response shows that the API can respond to a request. Dependency readiness checks make sense once the API has required dependencies.
+
+From the implementation folder in PowerShell:
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m unittest -v
+.\.venv\Scripts\python.exe -m uvicorn main:app
+```
+
+With the server running, open `http://127.0.0.1:8000/health`. Expect HTTP 200 and `{"status":"healthy"}`.
 
 ## Planned request flow
 

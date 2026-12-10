@@ -1,4 +1,5 @@
 def health():
     return {"status": "healthy"}
 
-print(health())
+if __name__ == "__main__":
+    print(health())

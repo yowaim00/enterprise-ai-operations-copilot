@@ -3,8 +3,8 @@
 Use the milestones in order. Review working behavior, add relevant checks and docs, and make a local Git commit for each completed milestone. Update estimates as Harsh gains experience with the stack.
 
 1. **V0.1 · Python foundation · Complete.** Ran `health.py` and verified the printed dictionary. Covered the difference between returning and printing a value.
-2. **V0.2 · FastAPI · Next.** Serve `GET /health`, verify HTTP 200 and the expected JSON, and add an API test.
-3. **V0.3 · PostgreSQL · Planned.** Seed synthetic records and return a department headcount that matches a known fixture. Practice schema design, pooling, transactions, and read permissions.
+2. **V0.2 · FastAPI · Complete.** Served `GET /health` and verified HTTP 200 and the expected JSON with a live request and an automated API test.
+3. **V0.3 · PostgreSQL · Next.** Seed synthetic records and return a department headcount that matches a known fixture. Practice schema design, pooling, transactions, and read permissions.
 4. **V0.4 · LLM integration · Planned.** Parse a structured response, verify behavior with a deterministic model substitute, and handle a provider failure.
 5. **V0.5 · Document RAG · Planned.** Ingest a test document into pgvector, retrieve the relevant page, and answer a policy question with a verifiable citation.
 6. **V0.6 · LangGraph agent · Planned.** Route policy, analytics, and general questions to the intended path and verify each route with fixtures. Review defensive SQL validation.
