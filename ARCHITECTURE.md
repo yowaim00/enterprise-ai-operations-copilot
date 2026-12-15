@@ -12,18 +12,27 @@ An internal operations assistant should answer questions backed by structured bu
 
 ## Current design
 
-V0.2 runs FastAPI from `main.py`. The `GET /health` handler calls `health()` from `health.py` and returns its status as JSON. This response shows that the API can respond to a request. Dependency readiness checks make sense once the API has required dependencies.
+FastAPI runs from `main.py`. `GET /health` returns the app's liveness status. `GET /headcount?department=Sales` passes the department to `count_employees()` in `database.py`. Psycopg sends the department as a parameter to the PostgreSQL count query. The route returns the department and count as JSON. The database user can read the employee table.
 
 From the implementation folder in PowerShell:
 
 ```powershell
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m unittest -v
-.\.venv\Scripts\python.exe -m uvicorn main:app
+.\.venv\Scripts\python.exe -m unittest discover -v
+.\.venv\Scripts\python.exe -m uvicorn main:app --port 8001
 ```
 
-With the server running, open `http://127.0.0.1:8000/health`. Expect HTTP 200 and `{"status":"healthy"}`.
+The automated tests cover both routes without needing Docker. To exercise the headcount against PostgreSQL, start the existing `ops-copilot-postgres` container if it is stopped. It publishes `127.0.0.1:55432` and uses the named volume `ops-copilot-postgres-data`. Apply the schema and seed in that order:
+
+```powershell
+Get-Content .\schema.sql | docker exec -i ops-copilot-postgres psql -v ON_ERROR_STOP=1 -U postgres -d ops_copilot
+Get-Content .\seed.sql | docker exec -i ops-copilot-postgres psql -v ON_ERROR_STOP=1 -U postgres -d ops_copilot
+```
+
+For a fresh database, create a login role with `CONNECT` on `ops_copilot`, `USAGE` on `public`, and `SELECT` on `public.employees`. The local setup uses `ops_reader`. Set `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, and `PGPASSWORD` for the application in its Git-ignored `.env` or process environment.
+
+With the app running, `http://127.0.0.1:8001/headcount?department=Sales` should return HTTP 200 and `{"department":"Sales","count":2}`.
 
 ## Planned request flow
 
@@ -31,7 +40,7 @@ With the server running, open `http://127.0.0.1:8000/health`. Expect HTTP 200 an
 2. A LangGraph router selects policy retrieval, read-only SQL, or a general answer.
 3. The selected path returns an answer and evidence. The API serializes the result for the client.
 
-PostgreSQL will store records, and pgvector will support document retrieval. Redis will be introduced when conversation state or response caching needs it. Local development will start with one service at a time. Streamlit can consume the same API once the backend is working.
+PostgreSQL stores the synthetic employees. A future milestone will add pgvector for document retrieval. Redis will be introduced when conversation state or response caching needs it. Local development will start with one service at a time. Streamlit can consume the same API once the backend is working.
 
 ## Reference
 

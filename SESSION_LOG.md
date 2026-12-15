@@ -19,3 +19,21 @@ Harsh reviewed the internal assistant problem, routing, dependencies, reliabilit
 - Checked the live request to `http://127.0.0.1:8000/health`. It returned HTTP 200 and `{"status":"healthy"}`.
 - Harsh wrote `test_health.py`. The API test passed with `python -m unittest -v`. The first run produced a Starlette warning about `httpx`. Installed the supported `httpx2` dependency in the project environment and reran the test successfully.
 - Recorded the verified direct dependency versions in `requirements.txt`, added `.gitignore` for local artifacts, and documented the run commands. Next is V0.3, a PostgreSQL headcount query over synthetic data.
+
+## Day 3 · Local PostgreSQL
+
+- Docker Desktop was stopped. Started it with `docker desktop start` and verified the engine responded.
+- Started the official `postgres:16-alpine` image as `ops-copilot-postgres` with database `ops_copilot` and named volume `ops-copilot-postgres-data`. The container has no published host port.
+- Verified PostgreSQL 16.16 by running `SELECT version();` through `docker exec` and `psql`.
+- Harsh connected with `psql`, inspected three rows in a temporary employee table, and ran a filtered count. A separate temporary session verified 2 Sales employees and 3 total.
+- Codex saved the permanent table definition in `schema.sql` and applied it with `psql`. A separate connection confirmed that `public.employees` exists and has zero rows. Next is adding a repeatable synthetic seed.
+- Harsh created and applied `seed.sql`. A fresh `psql` session confirmed three synthetic employees and a Sales headcount of 2. Reapplying the file returned `INSERT 0 0` and kept the table at three rows.
+- Harsh installed Psycopg. Codex added `python-dotenv`, configured a local Git-ignored `.env` for the `ops_reader` account, and started PostgreSQL with the original named volume and a port bound to `127.0.0.1:55432`. The previous container is stopped under `ops-copilot-postgres-unpublished`.
+- Verified through Psycopg that the configured account reads a Sales count of 2 and has no INSERT, UPDATE, or DELETE privilege on `public.employees`. Recorded both Python dependency versions in `requirements.txt`.
+- Harsh added `database.py`. Ran it from PowerShell and checked the reusable function against three departments. Sales returned 2, Finance 1, and an unmatched department returned 0.
+
+## Day 4 · Headcount API
+
+- The server on port 8000 returned 404 for `/headcount`. The saved `main.py` only registered `/health`.
+- Added the route in `main.py` and started the updated app on localhost port 8001. Live requests returned HTTP 200 with Sales 2 and Finance 1.
+- Harsh reported a run that discovered only the health test. Codex saved the headcount test and verified both tests with `python -W error -m unittest discover -v`. The headcount test verifies the HTTP contract with a stubbed database function. A separate live request confirmed the PostgreSQL-backed Sales result.
