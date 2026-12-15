@@ -37,3 +37,12 @@ Harsh reviewed the internal assistant problem, routing, dependencies, reliabilit
 - The server on port 8000 returned 404 for `/headcount`. The saved `main.py` only registered `/health`.
 - Added the route in `main.py` and started the updated app on localhost port 8001. Live requests returned HTTP 200 with Sales 2 and Finance 1.
 - Harsh reported a run that discovered only the health test. Codex saved the headcount test and verified both tests with `python -W error -m unittest discover -v`. The headcount test verifies the HTTP contract with a stubbed database function. A separate live request confirmed the PostgreSQL-backed Sales result.
+
+## V0.4 · Question input and sample replies
+
+- Harsh wrote `interpret_question.py` to parse a sample JSON reply, then connected the resulting department to `count_employees()`.
+- Added terminal input and an exact-match lookup for two sample replies. `sales employee kitne?` returned the fallback, which showed where a future model will handle different phrasing. Independently ran both known questions and the unmatched phrase and verified the expected outputs.
+- Harsh added the allowed-department check. An in-memory verification confirmed the count function ran for Sales and was skipped for HR and a reply with no department.
+- Harsh added invalid JSON handling. During the exercise the Sales question was edited instead of its sample reply, so lookup returned the unmatched-question message. Restored the question and verified both the real Sales count and the clarification for a plain-text reply.
+- Harsh installed Liquid LFM3 1.7B Q4 in Magnitude. Verified the model through the local chat-completions API. The first prompt misclassified a leave-policy question as Sales. An explicit unsupported category and examples correctly handled two headcount questions, two policy questions, and a question with no department. The CLI still uses sample replies.
+- Replaced the sample lookup with the local Magnitude request and kept validation before the database call. Verified the complete terminal path with Sales, Finance, and a Sales leave-policy question. All five automated tests passed with warnings treated as errors.

@@ -2,7 +2,7 @@
 
 ## Current milestone
 
-Day 4. V0.1 through V0.3 are complete. The headcount endpoint reads the three synthetic employees from PostgreSQL and returns Sales 2 and Finance 1. Both API tests pass.
+V0.1 through V0.4 are complete. The FastAPI headcount endpoint reads synthetic employees from PostgreSQL. The terminal script now also accepts natural-language headcount questions through a local model.
 
 ## What we covered
 
@@ -12,6 +12,7 @@ Day 4. V0.1 through V0.3 are complete. The headcount endpoint reads the three sy
 - Harsh created a virtual environment, wrote the FastAPI route, and added a TestClient test that checks both the status code and JSON body. The local HTTP check and automated test passed.
 - Day 3 covered the roles of PostgreSQL, SQL, and `psql`. Harsh inspected three synthetic employee rows and ran a headcount query. A separate verification returned 2 Sales employees and 3 employees overall.
 - Harsh wrote `count_employees(department)` using a SQL parameter. Python verified Sales 2, Finance 1, and Support 0. The API uses the function for its headcount route.
+- Harsh connected sample JSON replies to the database and added reply validation. Codex connected the tested Magnitude prompt to the terminal script. Live runs verified Sales 2, Finance 1, and clarification for a Sales leave-policy question. Automated tests cover valid replies, unusable replies, and the model connection failure.
 
 ## Mistakes and corrections
 
@@ -25,4 +26,4 @@ Day 4. V0.1 through V0.3 are complete. The headcount endpoint reads the three sy
 
 ## Next exercise
 
-V0.4 starts with a fixed question and a deterministic model substitute. Learn to validate a structured response before connecting an LLM provider.
+Begin V0.5 with one synthetic company policy document. Pick a question with a known correct page so retrieval can be tested independently of answer generation.

@@ -34,6 +34,18 @@ For a fresh database, create a login role with `CONNECT` on `ops_copilot`, `USAG
 
 With the app running, `http://127.0.0.1:8001/headcount?department=Sales` should return HTTP 200 and `{"department":"Sales","count":2}`.
 
+## Natural-language headcount
+
+`interpret_question.py` reads a question in the terminal. `magnitude_client.py` sends it to Magnitude's local chat-completions endpoint with a schema for the department. The local model is Liquid LFM3 1.7B Q4 QAT. Python checks that the returned value is Sales or Finance before calling the same PostgreSQL count function used by FastAPI. Model failures and unsupported replies end the request before a database call.
+
+With PostgreSQL and Magnitude running and that model downloaded, run the CLI from the implementation folder:
+
+```powershell
+.\.venv\Scripts\python.exe .\interpret_question.py
+```
+
+Enter `sales employee kitne?` and expect `Sales headcount: 2`. The CLI tests substitute the model and database, so development checks also run without either service. [Magnitude API documentation](https://github.com/magnitudedev/magnitude/blob/main/docs/api/endpoints.mdx)
+
 ## Planned request flow
 
 1. FastAPI accepts a validated question and checks the caller's permission.
