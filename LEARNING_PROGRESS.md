@@ -2,7 +2,7 @@
 
 ## Current milestone
 
-V0.1 through V0.4 are complete. The FastAPI headcount endpoint reads synthetic employees from PostgreSQL. The terminal script now also accepts natural-language headcount questions through a local model.
+V1.0 is complete locally. The authenticated FastAPI chat answers supported natural-language headcount and policy questions. The original terminal exercise accepts natural-language headcount through Magnitude. The same live evaluation passed on Docker Compose and local Kubernetes.
 
 ## What we covered
 
@@ -13,6 +13,8 @@ V0.1 through V0.4 are complete. The FastAPI headcount endpoint reads synthetic e
 - Day 3 covered the roles of PostgreSQL, SQL, and `psql`. Harsh inspected three synthetic employee rows and ran a headcount query. A separate verification returned 2 Sales employees and 3 employees overall.
 - Harsh wrote `count_employees(department)` using a SQL parameter. Python verified Sales 2, Finance 1, and Support 0. The API uses the function for its headcount route.
 - Harsh connected sample JSON replies to the database and added reply validation. Codex connected the tested Magnitude prompt to the terminal script. Live runs verified Sales 2, Finance 1, and clarification for a Sales leave-policy question. Automated tests cover valid replies, unusable replies, and the model connection failure.
+- Harsh created the Markdown leave policy and practiced reading and splitting it by heading. Codex added PDF parsing, vector retrieval, and citations for the local release.
+- The V1.0 implementation groups the remaining milestones into one portfolio demo. LangGraph selects the source, the database supplies the evidence, Redis handles short-lived state, and JWT controls access.
 
 ## Mistakes and corrections
 
@@ -26,4 +28,4 @@ V0.1 through V0.4 are complete. The FastAPI headcount endpoint reads synthetic e
 
 ## Next exercise
 
-Begin V0.5 with one synthetic company policy document. Pick a question with a known correct page so retrieval can be tested independently of answer generation.
+Review one question end to end. Start with annual leave in the API demo, then trace its route through `copilot.py` and its citation through `policy_store.py`. After Harsh can explain the flow, pick one original operations extension.

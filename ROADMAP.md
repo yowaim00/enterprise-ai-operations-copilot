@@ -6,11 +6,11 @@ Use the milestones in order. Review working behavior, add relevant checks and do
 2. **V0.2 · FastAPI · Complete.** Served `GET /health` and verified HTTP 200 and the expected JSON with a live request and an automated API test.
 3. **V0.3 · PostgreSQL · Complete.** Seeded synthetic employees and verified the API headcount against the known fixture using a dedicated reader role. The route has an automated test.
 4. **V0.4 · LLM integration · Complete.** Connected Magnitude to the terminal script, validated the structured response, verified both live department counts, and tested provider failure.
-5. **V0.5 · Document RAG · Next.** Ingest a test document into pgvector, retrieve the relevant page, and answer a policy question with a verifiable citation.
-6. **V0.6 · LangGraph agent · Planned.** Route policy, analytics, and general questions to the intended path and verify each route with fixtures. Review defensive SQL validation.
-7. **V0.7 · Memory and access control · Planned.** Verify follow-up context, first-turn cache behavior, JWT handling, and an admin-only API operation.
-8. **V0.8 · Reliability and evaluation · Planned.** Run unit and integration tests, record retrieval and answer quality, then trace a request through logs, metrics, and spans. Revisit database pooling and transaction behavior when testing concurrent requests.
-9. **V0.9 · Containers and CI · Planned.** Start the required services with Compose and have CI build and test the project.
-10. **V1.0 · Deployment · Planned.** Deploy to a local Kubernetes cluster and validate a Terraform plan. Cloud provisioning requires a separate decision from Harsh.
+5. **V0.5 · Document retrieval · Complete.** Ingested Markdown sections and PDF pages into pgvector. Verified extracts with section and page citations.
+6. **V0.6 · LangGraph agent · Complete.** Verified the policy, analytics, and general routes. Analytics runs a parameterized count through a read-only account.
+7. **V0.7 · Memory and access control · Complete.** Verified JWT login, admin authorization, per-user follow-up context, and first-turn policy caching.
+8. **V0.8 · Reliability and evaluation · Complete for the local demo.** Ran unit and integration checks, verified four retrieval and citation questions, and inspected logs, metrics, and trace spans. Database pooling and concurrent-load benchmarks are future work.
+9. **V0.9 · Containers and CI · Complete for local verification.** Built and started the Compose stack and ran the same commands used by the checked-in GitHub Actions workflow. A hosted run requires a GitHub remote.
+10. **V1.0 · Deployment · Complete locally.** Deployed to kind and passed the full demo evaluation. Validated and applied the local Terraform plan, then confirmed no drift. Cloud provisioning requires a separate decision from Harsh.
 
 After the core works, choose one operations extension with a measurable outcome, such as synthetic CRM ingestion and KPI reporting. MCP, n8n, approval flows, and other integrations can follow when a concrete use case needs them.

@@ -46,13 +46,16 @@ With PostgreSQL and Magnitude running and that model downloaded, run the CLI fro
 
 Enter `sales employee kitne?` and expect `Sales headcount: 2`. The CLI tests substitute the model and database, so development checks also run without either service. [Magnitude API documentation](https://github.com/magnitudedev/magnitude/blob/main/docs/api/endpoints.mdx)
 
-## Planned request flow
+## Authenticated chat
 
-1. FastAPI accepts a validated question and checks the caller's permission.
-2. A LangGraph router selects policy retrieval, read-only SQL, or a general answer.
-3. The selected path returns an answer and evidence. The API serializes the result for the client.
+1. FastAPI validates the request, checks the JWT, and loads the previous department from Redis when a session ID is present.
+2. LangGraph routes the question to policy retrieval, a parameterized headcount query, or general help. The classifier checks policy terms before analytics terms. A configured Magnitude service can classify ambiguous analytics wording.
+3. For policies, PostgreSQL ranks normalized heading vectors with cosine distance. Exact excerpt and citation are returned together. Markdown citations include a heading and PDF citations also include a page. The search checks for a relevant and unambiguous match.
+4. Redis stores the previous analytics department for an hour and first-turn policy answers for one minute. The API records the route, cache status, and request duration in logs and metrics. When the console exporter is enabled, the request span contains the database operation as a child span.
 
-PostgreSQL stores the synthetic employees. A future milestone will add pgvector for document retrieval. Redis will be introduced when conversation state or response caching needs it. Local development will start with one service at a time. Streamlit can consume the same API once the backend is working.
+PostgreSQL stores the synthetic employees and policy sections. The local app role uses SELECT privileges. Bootstrap uses a separate administrative connection, applies the schemas and loads data in one transaction, and prepares the application role. The application uses the same bootstrap in Compose and during Kubernetes startup.
+
+The local release is a bounded demonstration over synthetic records. The policy index uses deterministic lexical embeddings, and policy answers quote the selected source text. See the [README](README.md) for runnable examples. Cloud provisioning, production identity, broader semantic retrieval, and a dedicated frontend are future extensions.
 
 ## Reference
 
