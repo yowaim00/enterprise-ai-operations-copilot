@@ -1,0 +1,66 @@
+name: ops-copilot
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ops_copilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Generate .env.demo first}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "ops_copilot"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+  cache:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+  bootstrap:
+    image: ops-copilot:1.0.0
+    build: .
+    command: ["python", "bootstrap.py"]
+    environment:
+      PGHOST: db
+      PGDATABASE: ops_copilot
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Generate .env.demo first}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Generate .env.demo first}
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    image: ops-copilot:1.0.0
+    build: .
+    environment:
+      PGHOST: db
+      PGDATABASE: ops_copilot
+      PGUSER: ops_reader
+      PGPASSWORD: ${APP_DB_PASSWORD:?Generate .env.demo first}
+      REDIS_URL: redis://cache:6379/0
+      JWT_SECRET: ${JWT_SECRET:?Generate .env.demo first}
+      ANALYST_PASSWORD: ${ANALYST_PASSWORD:?Generate .env.demo first}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Generate .env.demo first}
+      REQUIRE_HEADCOUNT_AUTH: "1"
+      TRACE_CONSOLE: ${TRACE_CONSOLE:-1}
+      USE_LOCAL_MODEL: ${USE_LOCAL_MODEL:-0}
+      MAGNITUDE_CHAT_URL: ${MAGNITUDE_CHAT_URL:-http://host.docker.internal:10100/inference/v1/chat/completions}
+    ports:
+      - "127.0.0.1:8002:8000"
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      cache:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready', timeout=3).close()"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+
+volumes:
+  database:

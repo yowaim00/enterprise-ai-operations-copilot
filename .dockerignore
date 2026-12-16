@@ -1,0 +1,10 @@
+.git
+.local-tools
+.venv
+**/__pycache__
+.env
+.env.*
+deploy/terraform/.terraform
+deploy/terraform/*.tfstate*
+deploy/terraform/*.tfplan
+policies/*.py
