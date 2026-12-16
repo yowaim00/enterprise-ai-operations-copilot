@@ -1,9 +1,45 @@
-from fastapi import FastAPI
+import json
+import logging
+import os
+import time
+from typing import Annotated
+from uuid import UUID, uuid4
 
+import psycopg
+from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi.security import HTTPAuthorizationCredentials
+from opentelemetry import trace
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from pydantic import BaseModel, Field, ValidationError
+
+from access import Login, Principal, bearer, current_user, login_user
+from copilot import Citation, Route, chat_graph
 from database import count_employees
 from health import health
+from session_store import CACHE_TTL, SESSION_TTL, SessionStore, cache_key, memory_key
+from telemetry import tracer
 
-app = FastAPI()
+app = FastAPI(title="Enterprise AI Operations Copilot", version="1.0.0")
+logger = logging.getLogger("uvicorn.error")
+chat_requests = Counter("ops_chat_requests", "Chat requests by route and cache use", ["route", "cached"])
+chat_latency = Histogram("ops_chat_seconds", "Chat latency in seconds")
+CurrentUser = Annotated[Principal, Depends(current_user)]
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    session_id: UUID | None = None
+
+
+class ChatAnswer(BaseModel):
+    answer: str
+    route: Route
+    sources: list[Citation]
+
+
+class ChatResponse(ChatAnswer):
+    session_id: UUID
+    cached: bool = False
 
 
 @app.get("/health")
@@ -12,5 +48,93 @@ def get_health():
 
 
 @app.get("/headcount")
-def get_headcount(department: str):
-    return {"department": department, "count": count_employees(department)}
+def get_headcount(
+    department: str,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)] = None,
+):
+    if os.getenv("REQUIRE_HEADCOUNT_AUTH") == "1":
+        current_user(credentials)
+    try:
+        return {"department": department, "count": count_employees(department)}
+    except psycopg.Error as error:
+        raise HTTPException(status_code=503, detail="The employee database is unavailable.") from error
+
+
+@app.get("/ready")
+def readiness():
+    try:
+        with psycopg.connect(connect_timeout=3) as connection:
+            available = connection.execute("SELECT EXISTS (SELECT 1 FROM public.policy_sections)").fetchone()[0]
+    except psycopg.Error as error:
+        raise HTTPException(status_code=503, detail="The database is unavailable.") from error
+    if not available:
+        raise HTTPException(status_code=503, detail="The policy index is empty.")
+    return {"status": "ready"}
+
+
+@app.post("/login")
+def create_token(login: Login):
+    return {"access_token": login_user(login), "token_type": "bearer"}
+
+
+@app.post("/chat")
+@tracer.start_as_current_span("copilot.chat", record_exception=False)
+def chat(body: ChatRequest, user: CurrentUser) -> ChatResponse:
+    started = time.monotonic()
+    question = body.question.strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="Type a question.")
+
+    session_id = body.session_id or uuid4()
+    store = SessionStore()
+    conversation_key = memory_key(user.username, session_id)
+    answer_key = cache_key(user.username, question)
+    cached_reply = store.get(answer_key) if body.session_id is None else None
+    answer = None
+    if cached_reply is not None:
+        try:
+            answer = ChatAnswer.model_validate_json(cached_reply)
+        except ValidationError:
+            logger.warning("invalid_cached_chat_reply")
+
+    cached = answer is not None
+    if answer is None:
+        try:
+            result = chat_graph.invoke({
+                "question": question,
+                "previous_department": store.get(conversation_key),
+            })
+        except psycopg.Error as error:
+            raise HTTPException(status_code=503, detail="The database is unavailable.") from error
+        answer = ChatAnswer.model_validate(result)
+        if result.get("department"):
+            store.put(conversation_key, result["department"], SESSION_TTL)
+        if body.session_id is None and answer.route == "policy" and answer.sources:
+            store.put(answer_key, answer.model_dump_json(), CACHE_TTL)
+
+    elapsed = time.monotonic() - started
+    chat_latency.observe(elapsed)
+    chat_requests.labels(route=answer.route, cached=str(cached).lower()).inc()
+    span = trace.get_current_span()
+    span.set_attributes({"copilot.route": answer.route, "copilot.cached": cached})
+    context = span.get_span_context()
+    logger.info(json.dumps({
+        "event": "chat_answered",
+        "route": answer.route,
+        "cached": cached,
+        "duration_ms": round(elapsed * 1000),
+        "trace_id": f"{context.trace_id:032x}" if context.is_valid else None,
+    }))
+    return ChatResponse(**answer.model_dump(), session_id=session_id, cached=cached)
+
+
+@app.get("/admin/status")
+def admin_status(user: CurrentUser):
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="This endpoint requires an admin.")
+    return {"status": "ok", "role": user.role}
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
