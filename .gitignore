@@ -2,3 +2,9 @@
 __pycache__/
 *.py[cod]
 .env
+.env.demo
+.local-tools/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan

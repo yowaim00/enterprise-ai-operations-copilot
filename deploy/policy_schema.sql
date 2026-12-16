@@ -1,0 +1,24 @@
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE IF NOT EXISTS public.policy_sections (
+    document text NOT NULL,
+    section text NOT NULL,
+    body text NOT NULL,
+    page integer NOT NULL DEFAULT 0 CHECK (page >= 0),
+    embedding vector(128) NOT NULL,
+    PRIMARY KEY (document, section, page)
+);
+
+-- Upgrade an existing local preview index in place.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'policy_sections' AND column_name = 'page'
+    ) THEN
+        ALTER TABLE public.policy_sections ADD COLUMN page integer NOT NULL DEFAULT 0 CHECK (page >= 0);
+        ALTER TABLE public.policy_sections DROP CONSTRAINT policy_sections_pkey;
+        ALTER TABLE public.policy_sections ADD PRIMARY KEY (document, section, page);
+    END IF;
+END
+$$;
