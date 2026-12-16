@@ -1,3 +1,5 @@
+import os
+
 import httpx2
 
 CHAT_URL = "http://127.0.0.1:10100/inference/v1/chat/completions"
@@ -34,7 +36,7 @@ class ModelReplyError(Exception):
 
 def request_reply(question: str) -> str:
     payload = {
-        "model": MODEL_ID,
+        "model": os.getenv("MAGNITUDE_MODEL", MODEL_ID),
         "messages": [
             {"role": "system", "content": INSTRUCTIONS},
             {"role": "user", "content": question},
@@ -53,7 +55,7 @@ def request_reply(question: str) -> str:
         },
     }
     try:
-        response = httpx2.post(CHAT_URL, json=payload, timeout=30)
+        response = httpx2.post(os.getenv("MAGNITUDE_CHAT_URL", CHAT_URL), json=payload, timeout=30)
         response.raise_for_status()
         reply = response.json()["choices"][0]["message"]["content"]
     except (httpx2.HTTPError, ValueError, KeyError, IndexError, TypeError) as error:
