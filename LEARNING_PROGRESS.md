@@ -2,7 +2,7 @@
 
 ## Current milestone
 
-V1.0 is complete locally. The authenticated FastAPI chat answers supported natural-language headcount and policy questions. The original terminal exercise accepts natural-language headcount through Magnitude. The same live evaluation passed on Docker Compose and local Kubernetes.
+The V1.0 local demo has been deployed and verified. The reference feature walkthrough is still in progress. The authenticated FastAPI chat answers supported headcount and policy questions, and the earlier terminal exercise uses Magnitude for headcount classification.
 
 ## What we covered
 
@@ -28,4 +28,4 @@ V1.0 is complete locally. The authenticated FastAPI chat answers supported natur
 
 ## Next exercise
 
-Review one question end to end. Start with annual leave in the API demo, then trace its route through `copilot.py` and its citation through `policy_store.py`. After Harsh can explain the flow, pick one original operations extension.
+Harsh traced annual leave through routing, retrieval, and citation, then added a rule/model handoff and a reusable structured model request. Verified the authenticated Windows-local API preview on port 8004 with Magnitude enabled. Added the reference's weighted decision thresholds to the source, with terms adapted to our headcount and policy demo. Verified the weighted rules and tested three ambiguous questions with the real model. The next walkthrough covers document ingestion, embeddings, retrieval, and grounded generation. See the reference feature walkthrough in [ROADMAP.md](ROADMAP.md).

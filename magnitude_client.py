@@ -34,11 +34,13 @@ class ModelReplyError(Exception):
     """Magnitude could not provide a reply."""
 
 
-def request_reply(question: str) -> str:
+def request_structured_reply(
+    question: str, instructions: str, schema: dict, schema_name: str
+) -> str:
     payload = {
         "model": os.getenv("MAGNITUDE_MODEL", MODEL_ID),
         "messages": [
-            {"role": "system", "content": INSTRUCTIONS},
+            {"role": "system", "content": instructions},
             {"role": "user", "content": question},
         ],
         "stream": False,
@@ -48,9 +50,9 @@ def request_reply(question: str) -> str:
         "response_format": {
             "type": "json_schema",
             "json_schema": {
-                "name": "department_lookup",
+                "name": schema_name,
                 "strict": True,
-                "schema": DEPARTMENT_SCHEMA,
+                "schema": schema,
             },
         },
     }
@@ -64,3 +66,35 @@ def request_reply(question: str) -> str:
     if not isinstance(reply, str):
         raise ModelReplyError("Magnitude did not return a text reply.")
     return reply
+def request_reply(question: str) -> str:
+    return request_structured_reply(
+        question, INSTRUCTIONS, DEPARTMENT_SCHEMA, "department_lookup"
+    )
+def request_route(question: str) -> str:
+    instructions = """Classify the user question into one route.
+    policy: company policies, leave, benefits, allowances or reimbursement.
+    analytics: questions about employee counts or reporting figures, including team size.
+    general: greetings, requests to change records, or unrelated questions.
+    Examples:
+    Finance team size? -> analytics
+    How many people work in Sales? -> analytics
+    Sales leave? -> policy
+    What is the daily meal allowance? -> policy
+    Hello -> general
+    """
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "route": {
+                "type": "string",
+                "enum": ["policy", "analytics", "general"],
+            }
+        },
+        "required": ["route"],
+        "additionalProperties": False,
+    }
+
+    return request_structured_reply(
+        question, instructions, schema, "route_lookup"
+    )

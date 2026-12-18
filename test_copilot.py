@@ -4,12 +4,30 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from copilot import chat_graph
+from copilot import POLICY_WEIGHTS, chat_graph, heuristic_route, keyword_score, route_question
 from main import app
 from read_policy import POLICY_FOLDER, read_sections
 
 
 class CopilotTest(unittest.TestCase):
+    def test_weighted_heuristic(self):
+        self.assertEqual(keyword_score("annual leave policy kya hai?", POLICY_WEIGHTS), 6)
+        self.assertEqual(heuristic_route({"question": "What are the rules for working remotely?"}), {"route": "policy"})
+        self.assertEqual(heuristic_route({"question": "Sales employee kitne?"}), {"route": "analytics", "department": "Sales"})
+        self.assertIsNone(heuristic_route({"question": "Sales leave?"}))
+
+    def test_model_analytics_resolves_department(self):
+        question = "Finance team size?"
+        with (
+            patch.dict(os.environ, {"USE_LOCAL_MODEL": "1"}),
+            patch("copilot.request_route", return_value='{"route": "analytics"}'),
+            patch("copilot.request_reply", return_value='{"department": "Finance"}') as model,
+        ):
+            result = route_question({"question": question})
+
+        model.assert_called_once_with(question)
+        self.assertEqual(result, {"route": "analytics", "department": "Finance", "route_method": "llm"})
+
     def test_policy_routes_before_analytics(self):
         section = read_sections(POLICY_FOLDER / "leave_policy.md")[0]
         with patch("copilot.find_policy_section", return_value=section), patch("copilot.count_employees") as count:
@@ -33,6 +51,7 @@ class CopilotTest(unittest.TestCase):
 
         count.assert_not_called()
         self.assertEqual(result["route"], "general")
+        self.assertEqual(result["route_method"], "fallback")
 
     def test_auth_and_admin_access(self):
         with patch.dict(os.environ, {
@@ -49,3 +68,21 @@ class CopilotTest(unittest.TestCase):
                     token = login.json()["access_token"]
                     status = client.get("/admin/status", headers={"Authorization": f"Bearer {token}"})
                     self.assertEqual(status.status_code, expected)
+    def test_hybrid_routing(self):
+        with patch.dict(os.environ, {"USE_LOCAL_MODEL": "1"}):
+            with patch("copilot.request_route",
+                       return_value='{"route": "policy"}') as model:
+
+                result = route_question({
+                    "question": "Annual leave kitni milti hai?"
+                })
+                self.assertEqual(result["route"], "policy")
+                self.assertEqual(result["route_method"], "heuristic")
+                model.assert_not_called()
+
+                question = "What is the daily meal allowance?"
+                result = route_question({"question": question})
+
+                self.assertEqual(result["route"], "policy")
+                self.assertEqual(result["route_method"], "llm")
+                model.assert_called_once_with(question)

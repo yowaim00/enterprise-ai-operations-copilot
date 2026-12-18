@@ -1,3 +1,4 @@
+import json
 import os
 import re
 from typing import Literal, NotRequired, TypedDict
@@ -6,10 +7,39 @@ from langgraph.graph import END, START, StateGraph
 
 from database import count_employees
 from interpret_question import read_department
-from magnitude_client import SUPPORTED_DEPARTMENTS, ModelReplyError, request_reply
-from policy_store import find_policy_section, policy_terms
+from magnitude_client import (
+    SUPPORTED_DEPARTMENTS,
+    ModelReplyError,
+    request_reply,
+    request_route,
+)
+from policy_store import find_policy_section
 
 Route = Literal["analytics", "policy", "general"]
+
+# Weighted intent scoring follows the reference project's hybrid routing approach.
+# The patterns reflect the questions our local demo currently supports.
+POLICY_WEIGHTS = {
+    r"\b(?:policy|policies|handbook)\b": 4,
+    r"\bleave\b": 2,
+    r"\b(?:vacation|pto|holidays?)\b": 2,
+    r"\b(?:remote|remotely)\b": 2,
+    r"\b(?:sick|sickness|illness)\b": 2,
+    r"\breimburs\w*\b": 2,
+    r"\b(?:expenses?|benefits?)\b": 2,
+    r"\bequipment\b": 2,
+    r"\btravel\b": 2,
+    r"\b(?:chutti|chhutti)\b": 2,
+}
+
+ANALYTICS_WEIGHTS = {
+    r"\bheadcount\b": 3,
+    r"\bcount\b": 2,
+    r"\bhow many\b": 2,
+    r"\bkitne\b": 2,
+    r"\b(?:employees?|staff|people)\b": 1,
+    r"\bpaid\b": 1,
+}
 
 
 class Citation(TypedDict):
@@ -22,35 +52,73 @@ class ChatState(TypedDict, total=False):
     question: str
     previous_department: str | None
     route: Route
+    route_method: str
     department: str
     answer: str
     sources: list[Citation]
 
 
-def route_question(state: ChatState) -> ChatState:
-    question = state["question"]
-    words = set(re.findall(r"[a-z]+", question.lower()))
-    if "policy" in words or policy_terms(question).intersection({"leave", "annual", "sick", "reimbursement", "equipment"}):
+def keyword_score(question: str, weights: dict[str, int]) -> int:
+    return sum(points for pattern, points in weights.items() if re.search(pattern, question))
+
+
+def heuristic_route(state: ChatState) -> ChatState | None:
+    question = state["question"].lower()
+    words = set(re.findall(r"[a-z]+", question))
+    mentioned = [name for name in SUPPORTED_DEPARTMENTS if name.lower() in words]
+
+    policy_score = keyword_score(question, POLICY_WEIGHTS)
+    analytics_score = keyword_score(question, ANALYTICS_WEIGHTS) + 2 * len(mentioned)
+    if policy_score >= 4 and policy_score >= analytics_score:
         return {"route": "policy"}
 
-    mentioned = [name for name in SUPPORTED_DEPARTMENTS if name.lower() in words]
-    if len(mentioned) > 1:
-        return {"route": "general"}
-    count_words = {"employee", "employees", "headcount", "staff", "kitne", "count", "people"}
-    follow_up = question.lower().startswith(("what about ", "and ", "aur "))
-    if mentioned and (words.intersection(count_words) or (follow_up and state.get("previous_department"))):
-        return {"route": "analytics", "department": mentioned[0]}
-    if follow_up and not mentioned and state.get("previous_department") and "headcount" in words:
-        return {"route": "analytics", "department": state["previous_department"]}
+    if analytics_score - policy_score >= 2:
+        if len(mentioned) > 1:
+            return {"route": "general"}
+
+        count_words = {"employee", "employees", "headcount", "staff", "kitne", "count", "people"}
+        follow_up = question.startswith(("what about ", "and ", "aur "))
+        previous_department = state.get("previous_department")
+        asks_count = bool(words.intersection(count_words)) or "how many" in question
+        if mentioned and (asks_count or (follow_up and previous_department)):
+            return {"route": "analytics", "department": mentioned[0]}
+        if follow_up and not mentioned and previous_department and "headcount" in words:
+            return {"route": "analytics", "department": previous_department}
+
+    if policy_score - analytics_score >= 1 and policy_score >= 2:
+        return {"route": "policy"}
+
+    return None
+
+
+def route_question(state: ChatState) -> ChatState:
+    decision = heuristic_route(state)
+    if decision is not None:
+        decision["route_method"] = "heuristic"
+        return decision
+
+    question = state["question"]
 
     if os.getenv("USE_LOCAL_MODEL") == "1":
         try:
-            department = read_department(request_reply(question))
-        except ModelReplyError:
-            department = None
-        if department:
-            return {"route": "analytics", "department": department}
-    return {"route": "general"}
+            data = json.loads(request_route(question))
+            route = data.get("route") if isinstance(data, dict) else None
+
+            if route in ("policy", "general"):
+                return {"route": route, "route_method": "llm"}
+
+            if route == "analytics":
+                department = read_department(request_reply(question))
+                if department:
+                    return {
+                        "route": "analytics",
+                        "department": department,
+                        "route_method": "llm",
+                    }
+        except (ModelReplyError, json.JSONDecodeError):
+            pass
+
+    return {"route": "general", "route_method": "fallback"}
 
 
 def answer_analytics(state: ChatState) -> ChatState:

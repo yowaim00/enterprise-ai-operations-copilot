@@ -34,6 +34,7 @@ class ChatRequest(BaseModel):
 class ChatAnswer(BaseModel):
     answer: str
     route: Route
+    route_method: str
     sources: list[Citation]
 
 

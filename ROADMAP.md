@@ -11,6 +11,16 @@ Use the milestones in order. Review working behavior, add relevant checks and do
 7. **V0.7 · Memory and access control · Complete.** Verified JWT login, admin authorization, per-user follow-up context, and first-turn policy caching.
 8. **V0.8 · Reliability and evaluation · Complete for the local demo.** Ran unit and integration checks, verified four retrieval and citation questions, and inspected logs, metrics, and trace spans. Database pooling and concurrent-load benchmarks are future work.
 9. **V0.9 · Containers and CI · Complete for local verification.** Built and started the Compose stack and ran the same commands used by the checked-in GitHub Actions workflow. A hosted run requires a GitHub remote.
-10. **V1.0 · Deployment · Complete locally.** Deployed to kind and passed the full demo evaluation. Validated and applied the local Terraform plan, then confirmed no drift. Cloud provisioning requires a separate decision from Harsh.
+10. **V1.0 · Local demo deployment · Complete.** Deployed the bounded demo to kind and passed its live evaluation. Validated and applied the local Terraform plan, then confirmed no drift. This release is the starting point for the reference features below.
 
-After the core works, choose one operations extension with a measurable outcome, such as synthetic CRM ingestion and KPI reporting. MCP, n8n, approval flows, and other integrations can follow when a concrete use case needs them.
+## Reference feature walkthrough
+
+Study the corresponding reference code, explain the behavior, then build and test one small slice in our implementation.
+
+1. **Hybrid routing · Complete for supported demo questions.** Added weighted rules with the reference's thresholds, a three-way model classifier for ambiguous cases, and route-method reporting. Verified clear, ambiguous, and misclassified examples.
+2. **Grounded policy answers.** Study the reference ingestion and embeddings, add semantic retrieval, generate an answer from retrieved excerpts, preserve citations, and handle missing evidence.
+3. **Read-only analytics.** Study how the reference maps questions to schema-aware SQL, validates the proposed query, and executes it with read-only permissions. Extend the count demo to support comparisons and other supervised analytics.
+4. **User-facing demo.** Study the reference Streamlit flow and build a simple login and chat interface that displays citations and handles follow-up questions.
+5. **Verification and release.** Evaluate route selection, SQL, and grounded answers on known examples, demonstrate the complete flow locally, and review the reference's observability and infrastructure choices before deciding what to publish. Cloud provisioning requires a separate decision from Harsh.
+
+After the reference feature walkthrough, choose one original operations extension with a measurable outcome.
