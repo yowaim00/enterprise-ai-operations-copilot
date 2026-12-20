@@ -2,7 +2,7 @@
 
 ## Current milestone
 
-The V1.0 local demo has been deployed and verified. The reference feature walkthrough has completed hybrid routing and semantic RAG for the supported examples. The local model-enabled preview supports semantic policy questions with citations. The next milestone is read-only natural-language SQL analytics.
+The V1.0 local demo has been deployed and verified. The reference feature walkthrough has completed hybrid routing, semantic RAG, and read-only natural-language SQL analytics for the supported demo examples. The local model-enabled API preview on port 8005 supports both RAG citations and validated SQL with result rows. The next milestone is the user-facing Streamlit interface.
 
 ## What we covered
 
@@ -17,6 +17,7 @@ The V1.0 local demo has been deployed and verified. The reference feature walkth
 - The V1.0 implementation groups the remaining milestones into one portfolio demo. LangGraph selects the source, the database supplies the evidence, Redis handles short-lived state, and JWT controls access.
 - In the semantic RAG walkthrough, Harsh learned document and query embeddings, vector similarity, ranking, numbered context, structured generation, supporting quote checks, and automatic document indexing. The authenticated HTTP preview passed sick leave, travel reimbursement, missing meal allowance, and Sales headcount checks.
 - Harsh tested a family-emergency leave question and observed that the model cited the employee sick-leave policy. Discussed the difference between evidence presence and contextual applicability, evaluation and fine-tuning. Deferred the applicability case to broader evaluation at Harsh's request.
+- Harsh learned schema prompts, structured SQL generation, SQLGlot parsing, table and column checks, operation and function allowlisting, a row cap, and PostgreSQL read-only transactions. He verified that comparison and names work with short questions, and salary and deletion are rejected in the updated chat API.
 
 ## Mistakes and corrections
 
@@ -30,4 +31,4 @@ The V1.0 local demo has been deployed and verified. The reference feature walkth
 
 ## Next exercise
 
-Begin schema-aware SQL generation using the existing synthetic employees table (id, name, department). The reference's SQL tool takes a question and an allowlisted schema, generates SQL, validates it, executes it read-only, and formats the results. Start with describing the allowed table and columns to the model. See the reference feature walkthrough in [ROADMAP.md](ROADMAP.md).
+Begin the Streamlit frontend walkthrough. The reference UI calls the existing API with a token, maintains a session and chat history, and displays policy citations and SQL results. Build one small UI element at a time, starting with an app shell and API connection. See [ROADMAP.md](ROADMAP.md).

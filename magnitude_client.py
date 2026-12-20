@@ -1,3 +1,4 @@
+import json
 import os
 
 import httpx2
@@ -74,11 +75,14 @@ def request_reply(question: str) -> str:
 def request_route(question: str) -> str:
     instructions = """Classify the user question into one route.
     policy: company policies, leave, benefits, allowances or reimbursement.
-    analytics: questions about employee counts or reporting figures, including team size.
+    analytics: questions about employee data, headcount, names, comparing departments, salary or reporting figures.
     general: greetings, requests to change records, or unrelated questions.
     Examples:
     Finance team size? -> analytics
     How many people work in Sales? -> analytics
+    Compare employee counts by department -> analytics
+    What is the average salary? -> analytics
+    List the names of employees -> analytics
     Sales leave? -> policy
     What is the daily meal allowance? -> policy
     Hello -> general
@@ -127,3 +131,50 @@ and the question asks about time off when sick, answer "Employees get 5 days of 
         message, instructions, schema,
         "policy_answer", max_tokens=160
     )
+
+
+def request_sql(question):
+    from sql_guardrails import schema_prompt
+
+    instructions = """
+    Generate a PostgreSQL SELECT query using only
+    the provided database schema.
+    Use GROUP BY to compare departments.
+    If the question cannot be answered, return empty SQL.
+    """
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "sql": {"type": "string"}
+        },
+        "required": ["sql"],
+        "additionalProperties": False
+    }
+
+    message = f"{schema_prompt()}\nQuestion: {question}"
+
+    return request_structured_reply(
+        message, instructions, schema,
+        "sql_generation", max_tokens=150
+    )
+
+
+def request_sql_answer(question, rows):
+    instructions = """
+    Answer the question using only the database result rows.
+    Use the exact numbers and names found in those rows.
+    Be concise. If the preview is incomplete, do not infer missing data.
+    """
+    schema = {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+        "additionalProperties": False,
+    }
+    message = (
+        f"Question: {question}\n"
+        f"Result row count: {len(rows)}\n"
+        f"Result preview (up to 25 rows): {json.dumps(rows[:25], default=str)}"
+    )
+    return request_structured_reply(message, instructions, schema, "sql_answer", max_tokens=160)

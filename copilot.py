@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from typing import Literal, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 import psycopg
 from langgraph.graph import END, START, StateGraph
@@ -15,6 +15,8 @@ from magnitude_client import (
     request_route,
 )
 from policy_store import find_policy_section, generate_policy_reply
+from sql_analytics import run_sql_analytics
+from sql_guardrails import is_write_request
 
 Route = Literal["analytics", "policy", "general"]
 
@@ -42,6 +44,12 @@ ANALYTICS_WEIGHTS = {
     r"\bpaid\b": 1,
 }
 
+SQL_ANALYTICS_WEIGHTS = {
+    r"\bdepartments?\b": 2,
+    r"\b(?:salary|salaries|payroll)\b": 3,
+    r"\b(?:compare|list|average|total|names?)\b": 1,
+}
+
 
 class Citation(TypedDict):
     document: str
@@ -54,9 +62,11 @@ class ChatState(TypedDict, total=False):
     previous_department: str | None
     route: Route
     route_method: str
-    department: str
+    department: str | None
     answer: str
     sources: list[Citation]
+    sql: str | None
+    rows: list[dict[str, Any]]
 
 
 def keyword_score(question: str, weights: dict[str, int]) -> int:
@@ -70,21 +80,30 @@ def heuristic_route(state: ChatState) -> ChatState | None:
 
     policy_score = keyword_score(question, POLICY_WEIGHTS)
     analytics_score = keyword_score(question, ANALYTICS_WEIGHTS) + 2 * len(mentioned)
+    sql_mode = os.getenv("USE_SQL_ANALYTICS") == "1"
+    if sql_mode:
+        analytics_score += keyword_score(question, SQL_ANALYTICS_WEIGHTS)
     if policy_score >= 4 and policy_score >= analytics_score:
         return {"route": "policy"}
 
     if analytics_score - policy_score >= 2:
+        count_words = {"employee", "employees", "headcount", "staff", "kitne", "count", "people"}
+        asks_count = bool(words.intersection(count_words)) or "how many" in question
         if len(mentioned) > 1:
+            if sql_mode:
+                return {"route": "analytics"}
             return {"route": "general"}
 
-        count_words = {"employee", "employees", "headcount", "staff", "kitne", "count", "people"}
         follow_up = question.startswith(("what about ", "and ", "aur "))
         previous_department = state.get("previous_department")
-        asks_count = bool(words.intersection(count_words)) or "how many" in question
         if mentioned and (asks_count or (follow_up and previous_department)):
             return {"route": "analytics", "department": mentioned[0]}
         if follow_up and not mentioned and previous_department and "headcount" in words:
             return {"route": "analytics", "department": previous_department}
+        if sql_mode and not policy_score and words.intersection({
+            "employee", "employees", "headcount", "staff", "department", "departments", "salary", "salaries", "payroll"
+        }):
+            return {"route": "analytics"}
 
     if policy_score - analytics_score >= 1 and policy_score >= 2:
         return {"route": "policy"}
@@ -94,11 +113,13 @@ def heuristic_route(state: ChatState) -> ChatState | None:
 
 def route_question(state: ChatState) -> ChatState:
     decision = heuristic_route(state)
+    sql_mode = os.getenv("USE_SQL_ANALYTICS") == "1"
+    question = state["question"]
+    if sql_mode and is_write_request(question) and (decision is None or decision["route"] != "policy"):
+        return {"route": "analytics", "route_method": "heuristic"}
     if decision is not None:
         decision["route_method"] = "heuristic"
         return decision
-
-    question = state["question"]
 
     if os.getenv("USE_LOCAL_MODEL") == "1":
         try:
@@ -109,6 +130,13 @@ def route_question(state: ChatState) -> ChatState:
                 return {"route": route, "route_method": "llm"}
 
             if route == "analytics":
+                if sql_mode:
+                    words = set(re.findall(r"[a-z]+", question.lower()))
+                    mentioned = [name for name in SUPPORTED_DEPARTMENTS if name.lower() in words]
+                    result: ChatState = {"route": "analytics", "route_method": "llm"}
+                    if len(mentioned) == 1:
+                        result["department"] = mentioned[0]
+                    return result
                 department = read_department(request_reply(question))
                 if department:
                     return {
@@ -123,6 +151,20 @@ def route_question(state: ChatState) -> ChatState:
 
 
 def answer_analytics(state: ChatState) -> ChatState:
+    if os.getenv("USE_SQL_ANALYTICS") == "1":
+        question = state["question"]
+        department = state.get("department")
+        if department and state.get("previous_department") and question.lower().startswith(("what about ", "and ", "aur ")):
+            question = f"How many employees work in {department}?"
+        result = run_sql_analytics(question)
+        return {
+            "answer": result["answer"],
+            "sources": [],
+            "sql": result.get("sql"),
+            "rows": result["rows"],
+            "department": department if result["executed"] else None,
+        }
+
     department = state["department"]
     count = count_employees(department)
     return {"answer": f"{department} headcount: {count}", "sources": []}

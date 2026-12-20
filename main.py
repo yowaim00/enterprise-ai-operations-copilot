@@ -2,7 +2,7 @@ import json
 import logging
 import os
 import time
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 import psycopg
@@ -36,6 +36,8 @@ class ChatAnswer(BaseModel):
     route: Route
     route_method: str
     sources: list[Citation]
+    sql: str | None = None
+    rows: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ChatResponse(ChatAnswer):

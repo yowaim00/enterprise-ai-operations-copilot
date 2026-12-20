@@ -63,6 +63,12 @@ The Windows-local preview can enable `USE_SEMANTIC_POLICY=1` for bootstrap and t
 
 The semantic policy node embeds the question, retrieves up to two policy sections by cosine distance, constructs numbered context, and calls Magnitude for a structured answer, source number and supporting quote. The application checks for a valid source number and an exact quote in the selected section before constructing the document citation. This validates the cited evidence's presence; it does not establish that every generated claim is supported. The default demo still uses its lexical, extractive policy route. The local model and embedding cache must be available when enabling semantic mode.
 
+### Read-only analytics walkthrough
+
+The model-enabled preview can enable `USE_SQL_ANALYTICS=1`. LangGraph routes employee data and reporting questions to `run_sql_analytics()`. Magnitude receives the allowlisted employee schema and proposes a SQL query. SQLGlot parses a single SELECT, checks nested operations and supported functions, restricts table and column names, explicitly qualifies tables with public, and caps the returned rows at 100. The analytics pipeline checks common write intents before calling the model. PostgreSQL execution validates again and runs as `ops_reader` in a read-only transaction with a five-second statement timeout.
+
+The local model summarizes the database rows. The authenticated chat response includes the executed SQL and result rows so the result can be inspected independently of the generated summary. Unsupported queries and attempted writes return no SQL or rows. The default demo retains its parameterized headcount path. The model-enabled preview has been verified with supported synthetic questions; broader query and summary accuracy remain part of evaluation.
+
 ## Reference
 
 The upstream repository informed the planned request flow. Its code and sample assets are separate from this implementation. [Upstream architecture](https://github.com/saanvireddy/production-agentic-ai/blob/6f3008e/docs/architecture.md)

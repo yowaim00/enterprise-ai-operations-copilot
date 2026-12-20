@@ -10,3 +10,4 @@ prometheus-client==0.27.0
 pypdf==7.4.0
 opentelemetry-sdk==1.46.1
 fastembed==0.10.0
+sqlglot==30.19.0

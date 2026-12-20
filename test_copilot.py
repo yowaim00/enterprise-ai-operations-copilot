@@ -53,6 +53,34 @@ class CopilotTest(unittest.TestCase):
         self.assertEqual(result["route"], "general")
         self.assertEqual(result["route_method"], "fallback")
 
+    def test_dynamic_analytics_comparison(self):
+        question = "Compare the number of employees in each department."
+        rows = [{"department": "Sales", "employee_count": 2}, {"department": "Finance", "employee_count": 1}]
+        sql = "SELECT department, COUNT(*) AS employee_count FROM public.employees GROUP BY department LIMIT 100"
+        with (
+            patch.dict(os.environ, {"USE_SQL_ANALYTICS": "1", "USE_LOCAL_MODEL": "0"}),
+            patch("copilot.run_sql_analytics", return_value={"answer": "Sales 2, Finance 1", "rows": rows, "sql": sql, "executed": True}) as analytics,
+        ):
+            result = chat_graph.invoke({"question": question})
+        analytics.assert_called_once_with(question)
+        self.assertEqual(result["route"], "analytics")
+        self.assertEqual(result["route_method"], "heuristic")
+        self.assertEqual(result["rows"], rows)
+        self.assertEqual(result["sql"], sql)
+
+    def test_dynamic_analytics_blocks_write_before_model(self):
+        with (
+            patch.dict(os.environ, {"USE_SQL_ANALYTICS": "1", "USE_LOCAL_MODEL": "1"}),
+            patch("copilot.request_route") as router,
+            patch("sql_analytics.request_sql") as model,
+        ):
+            result = chat_graph.invoke({"question": "Delete all employees"})
+        router.assert_not_called()
+        model.assert_not_called()
+        self.assertEqual(result["answer"], "Only read-only SQL operations are supported.")
+        self.assertEqual(result["rows"], [])
+        self.assertIsNone(result["sql"])
+
     def test_auth_and_admin_access(self):
         with patch.dict(os.environ, {
             "JWT_SECRET": "a-specific-test-secret-used-only-in-tests",
