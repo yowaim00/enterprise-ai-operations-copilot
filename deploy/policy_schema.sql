@@ -22,3 +22,5 @@ BEGIN
     END IF;
 END
 $$;
+ALTER TABLE public.policy_sections
+ADD COLUMN IF NOT EXISTS semantic_embedding vector(768);

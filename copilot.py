@@ -3,6 +3,7 @@ import os
 import re
 from typing import Literal, NotRequired, TypedDict
 
+import psycopg
 from langgraph.graph import END, START, StateGraph
 
 from database import count_employees
@@ -13,7 +14,7 @@ from magnitude_client import (
     request_reply,
     request_route,
 )
-from policy_store import find_policy_section
+from policy_store import find_policy_section, generate_policy_reply
 
 Route = Literal["analytics", "policy", "general"]
 
@@ -128,6 +129,23 @@ def answer_analytics(state: ChatState) -> ChatState:
 
 
 def answer_policy(state: ChatState) -> ChatState:
+    if os.getenv("USE_SEMANTIC_POLICY") == "1":
+        try:
+            with psycopg.connect(connect_timeout=5) as connection:
+                result = generate_policy_reply(state["question"], connection)
+        except (ModelReplyError, json.JSONDecodeError):
+            return {"answer": "The policy model is temporarily unavailable. Please try again.", "sources": []}
+
+        if result is None:
+            return {"answer": "I could not find this information in the provided policies.", "sources": []}
+
+        answer, row = result
+        document, section, _, page, _ = row
+        citation: Citation = {"document": document, "section": section}
+        if page:
+            citation["page"] = page
+        return {"answer": answer, "sources": [citation]}
+
     section = find_policy_section(state["question"])
     if section is None:
         return {"answer": "Which policy do you mean? Try Annual Leave or Sick Leave.", "sources": []}

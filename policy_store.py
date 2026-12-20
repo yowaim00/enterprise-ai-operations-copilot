@@ -49,11 +49,30 @@ def encode_terms(terms: set[str]) -> str:
 
 
 def replace_sections(connection, sections: list[PolicySection]) -> None:
-    connection.execute("DELETE FROM public.policy_sections")
+    current_keys = {(section.document, section.section, section.page or 0) for section in sections}
+    if len(current_keys) != len(sections):
+        raise ValueError("Policy sections must have unique document, section and page keys.")
+
+    stored_keys = set(connection.execute(
+        "SELECT document, section, page FROM public.policy_sections"
+    ).fetchall())
+    for key in stored_keys - current_keys:
+        connection.execute(
+            "DELETE FROM public.policy_sections WHERE document = %s AND section = %s AND page = %s",
+            key,
+        )
+
     for section in sections:
         connection.execute(
             """INSERT INTO public.policy_sections (document, section, body, page, embedding)
-               VALUES (%s, %s, %s, %s, %s::vector)""",
+               VALUES (%s, %s, %s, %s, %s::vector)
+               ON CONFLICT (document, section, page) DO UPDATE SET
+                   semantic_embedding = CASE
+                       WHEN policy_sections.body = EXCLUDED.body THEN policy_sections.semantic_embedding
+                       ELSE NULL
+                   END,
+                   body = EXCLUDED.body,
+                   embedding = EXCLUDED.embedding""",
             (section.document, section.section, section.text, section.page or 0, encode_terms(policy_terms(section.section))),
         )
 
@@ -75,3 +94,102 @@ def find_policy_section(question: str) -> PolicySection | None:
     if len(rows) > 1 and abs(rows[1][4] - rows[0][4]) < 0.05:
         return None
     return PolicySection(*rows[0][:3], page=rows[0][3] or None)
+
+
+def index_semantic_embeddings(connection):
+    from embeddings import embed_document
+
+    rows = connection.execute(
+        "SELECT document, section, body, page "
+        "FROM public.policy_sections WHERE semantic_embedding IS NULL"
+    ).fetchall()
+
+    for document, section, body, page in rows:
+        vector = embed_document(section + "\n" + body)
+
+        connection.execute(
+            """
+            UPDATE public.policy_sections
+            SET semantic_embedding = %s::vector
+            WHERE document = %s AND section = %s AND page = %s
+            """,
+            (str(vector), document, section, page),
+        )
+
+
+def retrieve_semantic_sections(question, connection):
+    from embeddings import embed_query
+
+    vector = embed_query(question)
+
+    rows = connection.execute(
+        """
+        SELECT document, section, body, page,
+        semantic_embedding <=> %s::vector AS distance
+        FROM public.policy_sections
+        WHERE semantic_embedding IS NOT NULL
+        ORDER BY distance
+        LIMIT 2
+        """,
+        (str(vector),),
+    ).fetchall()
+
+    return rows
+
+def build_policy_context(rows):
+    excerpts = []
+
+    for index, row in enumerate(rows, start=1):
+        excerpts.append(
+            f"[{index}] {row[1]}\n{row[2]}"
+        )
+
+    return "\n\n".join(excerpts)
+
+
+def validate_policy_reply(reply, rows):
+    if not isinstance(reply, dict):
+        return None
+
+    source_id = reply.get("source_id")
+    quote = reply.get("quote")
+
+    if type(source_id) is not int:
+        return None
+
+    if not 1 <= source_id <= len(rows):
+        return None
+
+    row = rows[source_id - 1]
+
+    if not isinstance(quote, str) or not quote.strip():
+        return None
+
+    if quote not in row[2]:
+        return None
+
+    return row
+
+
+def generate_policy_reply(question, connection):
+    import json
+    from magnitude_client import request_policy_answer
+
+    rows = retrieve_semantic_sections(question, connection)
+
+    if not rows:
+        return None
+
+    context = build_policy_context(rows)
+    reply = json.loads(request_policy_answer(question, context))
+
+    row = validate_policy_reply(reply, rows)
+
+    if row is None:
+        return None
+
+    answer = reply.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        return None
+
+    return answer, row

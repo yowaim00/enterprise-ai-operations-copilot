@@ -4,7 +4,7 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
-from policy_store import replace_sections
+from policy_store import index_semantic_embeddings, replace_sections
 from read_policy import POLICY_FOLDER, read_sections
 
 
@@ -36,6 +36,8 @@ def bootstrap() -> None:
         if not sections:
             raise ValueError("Expected at least one policy section in policies/")
         replace_sections(connection, sections)
+        if os.getenv("USE_SEMANTIC_POLICY") == "1":
+            index_semantic_embeddings(connection)
 
 
 if __name__ == "__main__":

@@ -57,6 +57,12 @@ PostgreSQL stores the synthetic employees and policy sections. The local app rol
 
 The local release is a bounded demonstration over synthetic records. The policy index uses deterministic lexical embeddings, and policy answers quote the selected source text. See the [README](README.md) for runnable examples. Cloud provisioning, production identity, broader semantic retrieval, and a dedicated frontend are future extensions.
 
+### Semantic policy walkthrough
+
+The Windows-local preview can enable `USE_SEMANTIC_POLICY=1` for bootstrap and the API. Bootstrap synchronizes the documents by document, heading and page. It reuses the stored semantic embedding when the text is unchanged, clears changed vectors, removes stale sections, and indexes sections that lack vectors using the quantized Nomic embedding model (768 dimensions). These steps run in the bootstrap transaction.
+
+The semantic policy node embeds the question, retrieves up to two policy sections by cosine distance, constructs numbered context, and calls Magnitude for a structured answer, source number and supporting quote. The application checks for a valid source number and an exact quote in the selected section before constructing the document citation. This validates the cited evidence's presence; it does not establish that every generated claim is supported. The default demo still uses its lexical, extractive policy route. The local model and embedding cache must be available when enabling semantic mode.
+
 ## Reference
 
 The upstream repository informed the planned request flow. Its code and sample assets are separate from this implementation. [Upstream architecture](https://github.com/saanvireddy/production-agentic-ai/blob/6f3008e/docs/architecture.md)

@@ -2,7 +2,7 @@
 
 ## Current milestone
 
-The V1.0 local demo has been deployed and verified. The reference feature walkthrough is still in progress. The authenticated FastAPI chat answers supported headcount and policy questions, and the earlier terminal exercise uses Magnitude for headcount classification.
+The V1.0 local demo has been deployed and verified. The reference feature walkthrough has completed hybrid routing and semantic RAG for the supported examples. The local model-enabled preview supports semantic policy questions with citations. The next milestone is read-only natural-language SQL analytics.
 
 ## What we covered
 
@@ -15,6 +15,8 @@ The V1.0 local demo has been deployed and verified. The reference feature walkth
 - Harsh connected sample JSON replies to the database and added reply validation. Codex connected the tested Magnitude prompt to the terminal script. Live runs verified Sales 2, Finance 1, and clarification for a Sales leave-policy question. Automated tests cover valid replies, unusable replies, and the model connection failure.
 - Harsh created the Markdown leave policy and practiced reading and splitting it by heading. Codex added PDF parsing, vector retrieval, and citations for the local release.
 - The V1.0 implementation groups the remaining milestones into one portfolio demo. LangGraph selects the source, the database supplies the evidence, Redis handles short-lived state, and JWT controls access.
+- In the semantic RAG walkthrough, Harsh learned document and query embeddings, vector similarity, ranking, numbered context, structured generation, supporting quote checks, and automatic document indexing. The authenticated HTTP preview passed sick leave, travel reimbursement, missing meal allowance, and Sales headcount checks.
+- Harsh tested a family-emergency leave question and observed that the model cited the employee sick-leave policy. Discussed the difference between evidence presence and contextual applicability, evaluation and fine-tuning. Deferred the applicability case to broader evaluation at Harsh's request.
 
 ## Mistakes and corrections
 
@@ -28,4 +30,4 @@ The V1.0 local demo has been deployed and verified. The reference feature walkth
 
 ## Next exercise
 
-Harsh traced annual leave through routing, retrieval, and citation, then added a rule/model handoff and a reusable structured model request. Verified the authenticated Windows-local API preview on port 8004 with Magnitude enabled. Added the reference's weighted decision thresholds to the source, with terms adapted to our headcount and policy demo. Verified the weighted rules and tested three ambiguous questions with the real model. The next walkthrough covers document ingestion, embeddings, retrieval, and grounded generation. See the reference feature walkthrough in [ROADMAP.md](ROADMAP.md).
+Begin schema-aware SQL generation using the existing synthetic employees table (id, name, department). The reference's SQL tool takes a question and an allowlisted schema, generates SQL, validates it, executes it read-only, and formats the results. Start with describing the allowed table and columns to the model. See the reference feature walkthrough in [ROADMAP.md](ROADMAP.md).

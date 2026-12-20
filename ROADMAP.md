@@ -18,7 +18,7 @@ Use the milestones in order. Review working behavior, add relevant checks and do
 Study the corresponding reference code, explain the behavior, then build and test one small slice in our implementation.
 
 1. **Hybrid routing · Complete for supported demo questions.** Added weighted rules with the reference's thresholds, a three-way model classifier for ambiguous cases, and route-method reporting. Verified clear, ambiguous, and misclassified examples.
-2. **Grounded policy answers.** Study the reference ingestion and embeddings, add semantic retrieval, generate an answer from retrieved excerpts, preserve citations, and handle missing evidence.
+2. **Grounded policy answers - Complete for the supported demo questions.** Added semantic indexing, retrieval, context building, generation, evidence checking, and citations. Verified the local model-enabled HTTP preview. Broader applicability and hallucination cases remain for evaluation in milestone 5.
 3. **Read-only analytics.** Study how the reference maps questions to schema-aware SQL, validates the proposed query, and executes it with read-only permissions. Extend the count demo to support comparisons and other supervised analytics.
 4. **User-facing demo.** Study the reference Streamlit flow and build a simple login and chat interface that displays citations and handles follow-up questions.
 5. **Verification and release.** Evaluate route selection, SQL, and grounded answers on known examples, demonstrate the complete flow locally, and review the reference's observability and infrastructure choices before deciding what to publish. Cloud provisioning requires a separate decision from Harsh.
