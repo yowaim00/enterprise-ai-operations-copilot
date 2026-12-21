@@ -49,6 +49,16 @@ spec:
                 secretKeyRef:
                   name: ops-copilot-secrets
                   key: APP_DB_PASSWORD
+            - name: ANALYST_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ops-copilot-secrets
+                  key: ANALYST_PASSWORD
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ops-copilot-secrets
+                  key: ADMIN_PASSWORD
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -73,16 +83,6 @@ spec:
                 secretKeyRef:
                   name: ops-copilot-secrets
                   key: JWT_SECRET
-            - name: ANALYST_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: ops-copilot-secrets
-                  key: ANALYST_PASSWORD
-            - name: ADMIN_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: ops-copilot-secrets
-                  key: ADMIN_PASSWORD
           ports:
             - containerPort: 8000
           readinessProbe:

@@ -4,12 +4,27 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
+from access import hash_password
 from policy_store import index_semantic_embeddings, replace_sections
 from read_policy import POLICY_FOLDER, read_sections
 
 
 ROOT = Path(__file__).resolve().parent
 DATABASE_SCRIPTS = ("schema.sql", "seed.sql", "deploy/policy_schema.sql")
+
+
+def seed_users(connection):
+    for username in ("analyst", "admin"):
+        existing = connection.execute("SELECT 1 FROM auth.users WHERE username = %s", (username,)).fetchone()
+        if existing:
+            continue
+        password = os.environ[f"{username.upper()}_PASSWORD"]
+        if not password:
+            raise ValueError(f"Missing initial password for {username}")
+        connection.execute(
+            "INSERT INTO auth.users (username, hashed_password, role) VALUES (%s, %s, %s) ON CONFLICT (username) DO NOTHING",
+            (username, hash_password(password), username),
+        )
 
 
 def bootstrap() -> None:
@@ -26,6 +41,9 @@ def bootstrap() -> None:
         connection.execute(command.format(sql.Literal(password)))
         connection.execute("GRANT USAGE ON SCHEMA public TO ops_reader")
         connection.execute("GRANT SELECT ON public.employees, public.policy_sections TO ops_reader")
+        connection.execute("GRANT USAGE ON SCHEMA auth TO ops_reader")
+        connection.execute("GRANT SELECT ON auth.users TO ops_reader")
+        seed_users(connection)
 
         sections = [
             section

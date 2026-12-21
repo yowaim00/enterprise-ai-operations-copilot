@@ -30,6 +30,8 @@ services:
       PGUSER: postgres
       PGPASSWORD: ${POSTGRES_PASSWORD:?Generate .env.demo first}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Generate .env.demo first}
+      ANALYST_PASSWORD: ${ANALYST_PASSWORD:?Generate .env.demo first}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Generate .env.demo first}
     depends_on:
       db:
         condition: service_healthy
@@ -43,8 +45,6 @@ services:
       PGPASSWORD: ${APP_DB_PASSWORD:?Generate .env.demo first}
       REDIS_URL: redis://cache:6379/0
       JWT_SECRET: ${JWT_SECRET:?Generate .env.demo first}
-      ANALYST_PASSWORD: ${ANALYST_PASSWORD:?Generate .env.demo first}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Generate .env.demo first}
       REQUIRE_HEADCOUNT_AUTH: "1"
       TRACE_CONSOLE: ${TRACE_CONSOLE:-1}
       USE_LOCAL_MODEL: ${USE_LOCAL_MODEL:-0}

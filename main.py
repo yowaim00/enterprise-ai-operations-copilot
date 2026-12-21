@@ -12,7 +12,7 @@ from opentelemetry import trace
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic import BaseModel, Field, ValidationError
 
-from access import Login, Principal, bearer, current_user, login_user
+from access import TOKEN_LIFETIME, Login, Principal, bearer, current_user, login_user
 from copilot import Citation, Route, chat_graph
 from database import count_employees
 from health import health
@@ -77,7 +77,12 @@ def readiness():
 
 @app.post("/login")
 def create_token(login: Login):
-    return {"access_token": login_user(login), "token_type": "bearer"}
+    return {"access_token": login_user(login), "token_type": "bearer", "expires_in": int(TOKEN_LIFETIME.total_seconds())}
+
+
+@app.get("/me")
+def identity(user: CurrentUser) -> Principal:
+    return user
 
 
 @app.post("/chat")

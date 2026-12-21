@@ -69,6 +69,12 @@ The model-enabled preview can enable `USE_SQL_ANALYTICS=1`. LangGraph routes emp
 
 The local model summarizes the database rows. The authenticated chat response includes the executed SQL and result rows so the result can be inspected independently of the generated summary. Unsupported queries and attempted writes return no SQL or rows. The default demo retains its parameterized headcount path. The model-enabled preview has been verified with supported synthetic questions; broader query and summary accuracy remain part of evaluation.
 
+### Database-backed authentication and UI
+
+Following the reference authentication design, bootstrap creates and seeds `auth.users` with PBKDF2-SHA256 password hashes, roles and active status for the two initial application accounts. Existing accounts are preserved on repeated bootstrap. The initial passwords are supplied only to bootstrap; the API uses the read-only database account to load users and the JWT signing secret to issue and verify tokens. Each protected request checks that the account is still active and uses its current database role. The analytics allowlist excludes the authentication schema. `/me` returns only the authenticated username and role; login also returns the token lifetime.
+
+The Streamlit UI calls the authenticated HTTP API and keeps its token in per-session state. It verifies the current profile through `/me` and clears invalid sessions and logout state. The UI dependencies are isolated in `.venv-ui` using `requirements-ui.txt`.
+
 ## Reference
 
 The upstream repository informed the planned request flow. Its code and sample assets are separate from this implementation. [Upstream architecture](https://github.com/saanvireddy/production-agentic-ai/blob/6f3008e/docs/architecture.md)

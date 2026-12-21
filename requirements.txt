@@ -11,3 +11,4 @@ pypdf==7.4.0
 opentelemetry-sdk==1.46.1
 fastembed==0.10.0
 sqlglot==30.19.0
+passlib==1.7.4

@@ -139,7 +139,9 @@ def request_sql(question):
     instructions = """
     Generate a PostgreSQL SELECT query using only
     the provided database schema.
-    Use GROUP BY to compare departments.
+    Use COUNT(*) for employee counts.
+    Filter requested departments in WHERE, using IN for multiple departments.
+    Use GROUP BY department to compare department counts.
     If the question cannot be answered, return empty SQL.
     """
 

@@ -99,7 +99,7 @@ def validate_operations(tree):
         if isinstance(node, FORBIDDEN_NODES):
             return False
 
-        if isinstance(node, exp.Func):
+        if isinstance(node, exp.Func) and not isinstance(node, (exp.And, exp.Or)):
             name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()
             if name.upper() not in ALLOWED_FUNCTIONS:
                 return False

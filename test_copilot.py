@@ -4,12 +4,20 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from access import UserRecord, hash_password
 from copilot import POLICY_WEIGHTS, chat_graph, heuristic_route, keyword_score, route_question
 from main import app
 from read_policy import POLICY_FOLDER, read_sections
+from sql_guardrails import validate_sql
 
 
 class CopilotTest(unittest.TestCase):
+    def test_sql_validation_allows_boolean_filters(self):
+        query = "SELECT COUNT(*) FROM employees WHERE department = 'Sales' OR department = 'Finance'"
+        self.assertIsNotNone(validate_sql(query))
+        self.assertIsNotNone(validate_sql("SELECT COUNT(*) FROM employees WHERE department = 'Sales' AND id > 0"))
+        self.assertIsNone(validate_sql("SELECT name FROM employees WHERE id > 0 OR pg_sleep(1) IS NULL"))
+
     def test_weighted_heuristic(self):
         self.assertEqual(keyword_score("annual leave policy kya hai?", POLICY_WEIGHTS), 6)
         self.assertEqual(heuristic_route({"question": "What are the rules for working remotely?"}), {"route": "policy"})
@@ -82,11 +90,14 @@ class CopilotTest(unittest.TestCase):
         self.assertIsNone(result["sql"])
 
     def test_auth_and_admin_access(self):
-        with patch.dict(os.environ, {
-            "JWT_SECRET": "a-specific-test-secret-used-only-in-tests",
-            "ANALYST_PASSWORD": "analyst-test-password",
-            "ADMIN_PASSWORD": "admin-test-password",
-        }):
+        users = {
+            role: UserRecord(role, hash_password(f"{role}-test-password"), role, True)
+            for role in ("analyst", "admin")
+        }
+        with (
+            patch.dict(os.environ, {"JWT_SECRET": "a-specific-test-secret-used-only-in-tests"}),
+            patch("access.lookup_user", side_effect=users.get),
+        ):
             with TestClient(app) as client:
                 self.assertEqual(client.post("/chat", json={"question": "Hi"}).status_code, 401)
                 self.assertEqual(client.post("/login", json={"username": "analyst", "password": "invalid"}).status_code, 401)
@@ -94,8 +105,14 @@ class CopilotTest(unittest.TestCase):
                     login = client.post("/login", json={"username": role, "password": f"{role}-test-password"})
                     self.assertEqual(login.status_code, 200)
                     token = login.json()["access_token"]
-                    status = client.get("/admin/status", headers={"Authorization": f"Bearer {token}"})
+                    headers = {"Authorization": f"Bearer {token}"}
+                    self.assertEqual(login.json()["expires_in"], 1800)
+                    self.assertEqual(client.get("/me", headers=headers).json(), {"username": role, "role": role})
+                    status = client.get("/admin/status", headers=headers)
                     self.assertEqual(status.status_code, expected)
+                    users[role] = UserRecord(role, users[role].hashed_password, role, False)
+                    self.assertEqual(client.get("/me", headers=headers).status_code, 401)
+                    self.assertEqual(client.post("/login", json={"username": role, "password": f"{role}-test-password"}).status_code, 401)
     def test_hybrid_routing(self):
         with patch.dict(os.environ, {"USE_LOCAL_MODEL": "1"}):
             with patch("copilot.request_route",

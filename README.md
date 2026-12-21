@@ -23,6 +23,32 @@ Open [the local API demo](http://127.0.0.1:8002/docs). Expand **POST /login**, s
 
 Both demo users can chat. The `admin` user can also open `GET /admin/status`. The local passwords are generated once and ignored by Git. Compose binds the API to localhost.
 
+## Chat frontend
+
+Install the separate Streamlit environment and start the UI with the running API's URL:
+
+```powershell
+py -3.13 -m venv .venv-ui
+.\.venv-ui\Scripts\python.exe -m pip install -r requirements-ui.txt
+$env:API_URL = "http://127.0.0.1:8002"
+.\.venv-ui\Scripts\python.exe -m streamlit run streamlit_app.py --server.address 127.0.0.1 --server.port 8501
+```
+
+Open [the chat interface](http://127.0.0.1:8501). The local Windows model-enabled preview uses API port 8005. Sign in with the application account and initial password from `.env.demo`; bootstrap stores the password hash in PostgreSQL and preserves existing accounts. Ask questions, start a new conversation, and inspect the route and citations or validated SQL and actual rows under the answers.
+
+## Chat frontend
+
+Install the separate Streamlit environment and start the UI with the running API's URL:
+
+```powershell
+py -3.13 -m venv .venv-ui
+.\.venv-ui\Scripts\python.exe -m pip install -r requirements-ui.txt
+$env:API_URL = "http://127.0.0.1:8002"
+.\.venv-ui\Scripts\python.exe -m streamlit run streamlit_app.py --server.address 127.0.0.1 --server.port 8501
+```
+
+Open [the chat interface](http://127.0.0.1:8501). The local Windows model-enabled preview uses API port 8005. Sign in with the application account and initial password from `.env.demo`; bootstrap stores the password hash in PostgreSQL and preserves existing accounts. Ask questions, start a new conversation, and inspect the route and citations or validated SQL and actual rows under the answers.
+
 ## How the answer is built
 
 FastAPI verifies the bearer token and passes the question to LangGraph. The analytics branch runs a parameterized SQL count through a database account with SELECT access. The policy branch uses pgvector to rank section headings and returns quoted text with the original document, section, and PDF page where available. The general branch explains the supported questions.
