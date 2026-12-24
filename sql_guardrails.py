@@ -44,17 +44,50 @@ EMPLOYEE_DATA_TERMS = re.compile(
     r"\bsick\s+leave\b.{0,25}\b(?:used|taken|left|remaining|balance|already)\b",
     re.IGNORECASE,
 )
+DESTRUCTIVE_WRITE_INTENT = re.compile(
+    r"\b(?:delete|drop|truncate|insert|update|alter|remove|erase|wipe|purge|grant|revoke)\b|"
+    r"\badd\s+(?:(?:a|an|new)\s+)*(?:employees?|rows?|records?|columns?)\b",
+    re.IGNORECASE | re.DOTALL,
+)
 WRITE_INTENT = re.compile(
     r"\b(?:delete|drop|truncate|insert|update|alter|remove|erase|wipe|purge|grant|revoke)\b|"
     r"\badd\s+(?:(?:a|an|new)\s+)*(?:employees?|rows?|records?|columns?)\b|"
     r"\b(?:change|modify|set|rename|raise|increase|decrease)\b.{0,60}"
-    r"\b(?:salary|salaries|department|role|name|budget|record)\b",
+    r"\b(?:salary|salaries|department|dept|role|name|budget|record|database|db|table|team|sales|finance)\b|"
+    r"\b(?:move[sd]?|transfer(?:s|red)?|reassign(?:s|ed)?|assign(?:s|ed)?|shift(?:s|ed)?|relocate[sd]?|demote[sd]?|promote[sd]?)\b.{0,80}"
+    r"\b(?:employees?|staff|person|people|department|dept|team|sales|finance|hr|database|db|table|records?|rows?|roles?|asha|ravi|meera|priya)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+HYPOTHETICAL_QUESTION = re.compile(
+    r"\b(?:"
+    r"what\s+if|hypotheticall?y|suppose|assuming|assume\s+that|"
+    r"imagine|in\s+theory|scenario|projection|simulate|"
+    r"do\s*n['’]?t\s+(?:change|modify|update|edit|alter|touch|save)|"
+    r"do\s+not\s+(?:change|modify|update|edit|alter|touch|save)|"
+    r"without\s+(?:changing|modifying|updating|altering)|"
+    r"no\s+changes?\s+(?:to|in)|"
+    r"maan\s+lo|"
+    r"agar\b.{0,80}\b(?:to|toh|kya|kitna|kitne|ratio|percent|%|hoga|hogi|honge)\b"
+    r")\b|"
+    r"\bif\s+(?!you\b)(?:one|two|three|four|five|\d+|an?|some|someone|we|they|sales|finance|employees?|people|person|staff)\b"
+    r".{0,100}\b(?:moves?|moved|transfers?|transferred|joins?|joined|leaves?|left|adds?|added|hires?|hired|reassign(?:s|ed)?|shifts?|shifted)\b"
+    r".{0,100}(?:\?|%|percent|ratio|share|what\b|how\b|then\b|would\b)",
     re.IGNORECASE | re.DOTALL,
 )
 
 
+def is_hypothetical_question(question):
+    if not isinstance(question, str):
+        return False
+    return bool(HYPOTHETICAL_QUESTION.search(question))
+
+
 def is_write_request(question):
-    return bool(WRITE_INTENT.search(question))
+    if not isinstance(question, str):
+        return False
+    if DESTRUCTIVE_WRITE_INTENT.search(question):
+        return True
+    return bool(WRITE_INTENT.search(question)) and not is_hypothetical_question(question)
 
 
 def has_employee_data_intent(question):

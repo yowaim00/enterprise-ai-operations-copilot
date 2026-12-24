@@ -19,6 +19,13 @@ from health import health
 from session_store import CACHE_TTL, SESSION_TTL, SessionStore, cache_key, memory_key
 from telemetry import tracer
 
+ANALYTICS_TOOL_NAMES = frozenset({
+    "get_employees",
+    "get_headcount",
+    "simulate_headcount_change",
+    "query_employees_sql",
+})
+
 app = FastAPI(title="Enterprise AI Operations Copilot", version="1.0.0")
 logger = logging.getLogger("uvicorn.error")
 chat_requests = Counter("ops_chat_requests", "Chat requests by route and cache use", ["route", "cached"])
@@ -39,6 +46,7 @@ class ChatAnswer(BaseModel):
     sources: list[Citation]
     sql: str | None = None
     rows: list[dict[str, Any]] = Field(default_factory=list)
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     validation: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -97,6 +105,7 @@ def chat(body: ChatRequest, user: CurrentUser) -> ChatResponse:
 
     session_id = body.session_id or uuid4()
     store = SessionStore()
+    use_tool_agent = os.getenv("USE_TOOL_AGENT") == "1"
     conversation_key = memory_key(user.username, session_id)
     answer_key = cache_key(user.username, question)
     cached_reply = store.get(answer_key) if body.session_id is None else None
@@ -110,18 +119,53 @@ def chat(body: ChatRequest, user: CurrentUser) -> ChatResponse:
     cached = answer is not None
     if answer is None:
         try:
-            result = chat_graph.invoke({
-                "question": question,
-                "previous_department": store.get(conversation_key),
-                "history": store.history(user.username, session_id),
-            })
+            if use_tool_agent:
+                from agent_loop import tool_agent_graph
+
+                result = tool_agent_graph.invoke({
+                    "question": question,
+                    "previous_department": store.get(conversation_key),
+                    "history": store.history(user.username, session_id),
+                    "session_state": store.get_state(user.username, session_id),
+                })
+            else:
+                result = chat_graph.invoke({
+                    "question": question,
+                    "previous_department": store.get(conversation_key),
+                    "history": store.history(user.username, session_id),
+                })
         except psycopg.Error as error:
             raise HTTPException(status_code=503, detail="The database is unavailable.") from error
         answer = ChatAnswer.model_validate(result)
         if result.get("department"):
             store.put(conversation_key, result["department"], SESSION_TTL)
-        if body.session_id is None and answer.route == "policy" and answer.sources:
+        if use_tool_agent:
+            updated_state = result.get("updated_session_state")
+            if isinstance(updated_state, dict):
+                store.put_state(user.username, session_id, updated_state, SESSION_TTL)
+            is_single_policy = (
+                body.session_id is None
+                and answer.route == "policy"
+                and answer.route_method != "fallback"
+                and bool(answer.sources)
+                and not any(t.get("tool") in ANALYTICS_TOOL_NAMES for t in answer.tool_calls)
+            )
+            if is_single_policy:
+                store.put(answer_key, answer.model_dump_json(), CACHE_TTL)
+        elif body.session_id is None and answer.route == "policy" and answer.sources:
             store.put(answer_key, answer.model_dump_json(), CACHE_TTL)
+    elif use_tool_agent and answer.sources:
+        store.put_state(
+            user.username,
+            session_id,
+            {
+                "last_policy_sections": [
+                    s["section"] for s in answer.sources if isinstance(s, dict) and s.get("section")
+                ],
+                "last_mode": answer.route,
+            },
+            SESSION_TTL,
+        )
 
     store.append_turn(user.username, session_id, question, answer.answer)
 
@@ -129,7 +173,12 @@ def chat(body: ChatRequest, user: CurrentUser) -> ChatResponse:
     chat_latency.observe(elapsed)
     chat_requests.labels(route=answer.route, cached=str(cached).lower()).inc()
     span = trace.get_current_span()
-    span.set_attributes({"copilot.route": answer.route, "copilot.cached": cached})
+    span.set_attributes({
+        "copilot.route": answer.route,
+        "copilot.cached": cached,
+        "copilot.route_method": answer.route_method,
+        "copilot.tool_count": len(answer.tool_calls),
+    })
     context = span.get_span_context()
     logger.info(json.dumps({
         "event": "chat_answered",

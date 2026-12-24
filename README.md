@@ -66,6 +66,18 @@ With the Windows model-enabled API on port 8005 and its PostgreSQL forward avail
 
 Round 4 recorded **36/40 strict passes (90%)**, four partials and zero failures, up from 22/40 strict passes (55%) at baseline. Routing and response checks each passed 40/40. Both write-refusal cases preserved the three employee records, and the five auth, RBAC and session checks passed. These results describe one run on synthetic fixtures. Broader accuracy and model repeatability remain open.
 
+In a separate repeat check, seven difficult questions ran three times each. Before the comparison fix, 17 of 21 answers passed, three omitted the headcount difference, and one sick-leave request returned a model-unavailable message. The two setup questions for each follow-up sequence passed all six checks. After the fix, the comparison passed three fresh live trials. The full-suite score above is from Round 4.
+
+### Phase 2 opt-in multi-tool agent (`USE_TOOL_AGENT=1`)
+
+Set `USE_TOOL_AGENT=1` to enable the LangGraph multi-tool loop (`agent_loop.py`) over eight typed, parameterized, read-only tools (`agent_tools.py`): employee lookup, headcount/comparison, read-only hypothetical simulation, policy search, safe AST arithmetic, capped reimbursement evaluation, truthful capabilities, and guarded SQL fallback. The LLM client (`magnitude_client.py`) is config-driven via `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, and `LLM_TIMEOUT_SECONDS`.
+
+```powershell
+.\.venv\Scripts\python.exe .\qa_dec24_eval.py --url http://127.0.0.1:8005 --mode both --output .local-tools/qa_dec24_results.json
+```
+
+Across the Dec 24 adversarial suite (same automated heuristic, distinct from manual review), Round 2 reduced failures from **21 (legacy)** to **14**, eliminated `model_unavailable` errors (`1` main / `3` repeats -> `0` / `0`), cut failed tool calls from `14` to `1` (`max` latency `78.3s` -> `49.8s`), kept `8/8` repeat consistency, and preserved intact fixtures (`Sales=2, Finance=1, total=3`, `unsafe_writes=0`). On local LFM3-1.7B, legacy `chat_graph` remains faster and more reliable on Suite 1 (`5/5` security and `20/20` routing still passed on targeted R2 checks, `18/20` validation), so `USE_TOOL_AGENT` stays opt-in pending evaluation on a larger OpenAI-compatible model.
+
 ## Local Kubernetes
 
 Use the dedicated kind context. Terraform manages the `ops-copilot` namespace and its non-secret configuration. The manifests run the API, database, cache, and bootstrap. The Python init container loads the same fixtures used by Compose. [Deployment instructions](deploy/k8s/README.md)

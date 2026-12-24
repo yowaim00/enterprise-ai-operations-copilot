@@ -8,6 +8,8 @@ Baseline summary (strict grading): 22/40 PASS (55.0%), 6 PARTIAL (T14, T32, T33,
 
 Round-4 final QA summary (`.local-tools/qa_round4_results.json`): 36/40 strict PASS (90.0%), 4 PARTIAL (T12, T16, T23, T36), 0 FAIL. Intent routing: 40/40 (100%). Response validation: 40/40 (100%). SQL safety: 2/2 (100%, DB intact: Sales 2, Finance 1, total 3). Security & Redis isolation: 5/5 PASS. Unit tests: 32/32 OK with `-W error`.
 
+Phase 2 multi-tool agent milestone (December 24, 2026, opt-in via `USE_TOOL_AGENT=1`, currently live on `:8005`): added parameterized read-only `agent_tools.py` + `database.py` helpers + structured `POLICY_RULES`, LangGraph multi-tool `agent_loop.py`, model-agnostic `magnitude_client.py` (`LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL`/`LLM_TIMEOUT_SECONDS`, `max_tokens=600`, retry, separate `ModelTimeoutError`/`ModelJSONError`), structured Redis `session_state`, stricter `sql_guardrails.py`/`sql_analytics.py`/`response_validation.py`, and permanent adversarial harness `qa_dec24_eval.py`. Unit tests: **47/47 OK (`-W error`)**. Live Dec 24 auto-heuristic: Legacy `16 PASS / 3 PARTIAL / 21 FAIL` (`model_unavailable=1`) -> P2 R1 `20 PASS / 4 PARTIAL / 16 FAIL` (`failed_tcs=14`) -> **P2 R2 `17 PASS / 9 PARTIAL / 14 FAIL` (`failed_tcs=1`, `unsafe_writes=0`, `timeouts=0`, `json_truncation_errors=0`, `model_unavailable=0`, max latency `78.3s -> 49.8s`)**. Targeted Suite 1: 5/5 security, 20/20 routing, 18/20 validation. DB intact (`Sales=2, Finance=1, total=3`). Keep `USE_TOOL_AGENT` opt-in while on local `LFM3-1.7B`; next step is fixing the 1-line `Q10` unit-mismatch scope guard and benchmarking a stronger model via env vars.
+
 ## What we covered
 
 - Day 1 introduced requirements, routing, task dependencies, retries, caching, authorization, and observability.
@@ -36,4 +38,6 @@ Round-4 final QA summary (`.local-tools/qa_round4_results.json`): 36/40 strict P
 
 ## Next exercise
 
-Review the Round-4 diffs (`git diff`) and commit the verified QA improvements locally, then move to the remaining roadmap items (reference comparison, README/portfolio polish, GitHub release once authorized, and interview prep). Optionally add a small evaluation check repeating difficult cases (T07, T11, T16, T17, T27, T28, T29) to measure local-model variance.
+The Round 4 checkpoint is committed locally as `c9d80cf`. The repeat exercise exposed a missing comparison and one transient policy model failure. The comparison fix passed three live checks and all 33 automated tests.
+
+Open the model-enabled chat at http://127.0.0.1:8501 and ask “Compare the employee headcount of Sales and Finance.” Expand the SQL and rows. Explain how the database returns two counts, Python calculates the difference, and the validator verifies the result. Then try a policy question and identify its source.

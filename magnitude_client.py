@@ -32,23 +32,65 @@ Examples:
 
 
 class ModelReplyError(Exception):
-    """Magnitude could not provide a reply."""
+    """The configured LLM could not provide a reply."""
 
 
-def request_structured_reply(
-    question: str, instructions: str, schema: dict, schema_name: str,
-    max_tokens: int = 60
-) -> str:
+class ModelTimeoutError(ModelReplyError):
+    """The configured LLM request timed out."""
+
+
+class ModelJSONError(ModelReplyError):
+    """The configured LLM returned invalid, truncated, or malformed JSON."""
+
+
+def _llm_chat_url() -> str:
+    base_url = os.getenv("LLM_BASE_URL", "").strip()
+    if base_url:
+        normalized = base_url.rstrip("/")
+        if not normalized.endswith("/chat/completions"):
+            normalized = f"{normalized}/chat/completions"
+        return normalized
+    return os.getenv("MAGNITUDE_CHAT_URL") or CHAT_URL
+
+
+def _llm_model() -> str:
+    return (
+        os.getenv("LLM_MODEL")
+        or os.getenv("MAGNITUDE_MODEL")
+        or MODEL_ID
+    )
+
+
+def _llm_timeout() -> float:
+    raw = os.getenv("LLM_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return 60.0
+    try:
+        value = float(raw)
+        return value if value > 0 else 60.0
+    except ValueError:
+        return 60.0
+
+
+def _llm_headers() -> dict[str, str]:
+    api_key = os.getenv("LLM_API_KEY", "").strip()
+    if api_key:
+        return {"Authorization": f"Bearer {api_key}"}
+    return {}
+
+
+def _post_chat_completion(
+    messages: list[dict],
+    schema: dict,
+    schema_name: str,
+    max_tokens: int,
+) -> tuple[str, str | None]:
     payload = {
-        "model": os.getenv("MAGNITUDE_MODEL", MODEL_ID),
-        "messages": [
-            {"role": "system", "content": instructions},
-            {"role": "user", "content": question},
-        ],
+        "model": _llm_model(),
+        "messages": messages,
         "stream": False,
         "temperature": 0,
         "max_tokens": max_tokens,
-        "reasoning_effort": "none",
         "response_format": {
             "type": "json_schema",
             "json_schema": {
@@ -58,16 +100,191 @@ def request_structured_reply(
             },
         },
     }
+    reasoning_effort = os.getenv("LLM_REASONING_EFFORT", "none").strip()
+    if reasoning_effort and reasoning_effort.lower() != "omit":
+        payload["reasoning_effort"] = reasoning_effort
+
     try:
-        response = httpx2.post(os.getenv("MAGNITUDE_CHAT_URL", CHAT_URL), json=payload, timeout=30)
+        response = httpx2.post(
+            _llm_chat_url(),
+            json=payload,
+            headers=_llm_headers(),
+            timeout=_llm_timeout(),
+        )
         response.raise_for_status()
-        reply = response.json()["choices"][0]["message"]["content"]
-    except (httpx2.HTTPError, ValueError, KeyError, IndexError, TypeError) as error:
-        raise ModelReplyError("Magnitude did not return a usable reply.") from error
+    except httpx2.TimeoutException:
+        raise ModelTimeoutError("The language model request timed out.") from None
+    except httpx2.HTTPStatusError as error:
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        detail = f" (HTTP {status})" if isinstance(status, int) else ""
+        raise ModelReplyError(f"The language model request failed{detail}.") from None
+    except httpx2.HTTPError:
+        raise ModelReplyError("The language model did not return a usable reply.") from None
+
+    try:
+        body = response.json()
+        choice = body["choices"][0]
+        finish_reason = choice.get("finish_reason")
+        reply = choice["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise ModelJSONError("The language model returned an invalid response payload.") from None
 
     if not isinstance(reply, str):
-        raise ModelReplyError("Magnitude did not return a text reply.")
+        raise ModelJSONError("The language model did not return a text reply.")
+    return reply, finish_reason if isinstance(finish_reason, str) else None
+
+
+def request_structured_reply(
+    question: str, instructions: str, schema: dict, schema_name: str,
+    max_tokens: int = 60
+) -> str:
+    messages = [
+        {"role": "system", "content": instructions},
+        {"role": "user", "content": question},
+    ]
+    reply, _ = _post_chat_completion(messages, schema, schema_name, max_tokens)
     return reply
+
+
+def request_structured_json(
+    messages: list[dict],
+    instructions: str,
+    schema: dict,
+    schema_name: str,
+    max_tokens: int = 600,
+    retry_on_json_error: bool = True,
+) -> dict:
+    full_messages = list(messages)
+    if instructions:
+        full_messages = [{"role": "system", "content": instructions}, *full_messages]
+
+    attempts = [max_tokens]
+    if retry_on_json_error:
+        attempts.append(max(max_tokens + 200, 800))
+
+    last_error = "The language model returned invalid JSON."
+    for attempt_index, token_limit in enumerate(attempts):
+        reply, finish_reason = _post_chat_completion(
+            full_messages, schema, schema_name, token_limit
+        )
+        truncated = finish_reason == "length"
+        try:
+            parsed = json.loads(reply)
+        except json.JSONDecodeError:
+            last_error = (
+                "The language model response was truncated before completing JSON."
+                if truncated
+                else "The language model returned invalid JSON."
+            )
+            if attempt_index + 1 < len(attempts):
+                continue
+            raise ModelJSONError(last_error) from None
+
+        if not isinstance(parsed, dict):
+            last_error = "The language model returned JSON of an unexpected type."
+            if attempt_index + 1 < len(attempts):
+                continue
+            raise ModelJSONError(last_error)
+
+        if truncated and attempt_index + 1 < len(attempts):
+            last_error = "The language model response was truncated."
+            continue
+
+        return parsed
+
+    raise ModelJSONError(last_error)
+
+
+def request_agent_step(
+    messages: list[dict],
+    tool_descriptions,
+    max_tokens: int = 600,
+) -> dict:
+    tool_names: list[str] = []
+    if isinstance(tool_descriptions, str):
+        tools_text = tool_descriptions
+    else:
+        if isinstance(tool_descriptions, (list, tuple)):
+            for item in tool_descriptions:
+                if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+                    tool_names.append(item["name"].strip())
+        tools_text = json.dumps(tool_descriptions, ensure_ascii=False)
+
+    instructions = (
+        "You are an Enterprise AI Operations Copilot agent. Answer English and Hinglish questions accurately.\n"
+        "Use the provided tools and call multiple tools across steps whenever needed (for example, combine employee lookup, policy search, or calculation).\n"
+        "Rules:\n"
+        "- Choose action=\"call_tool\" with tool, arguments object, and top-level short reason, OR action=\"final\" with a concise answer in the user's language.\n"
+        "- Put ONLY documented tool parameters inside arguments; never include \"reason\", null, or empty optional keys inside arguments.\n"
+        "- If the user writes Roman Hinglish (Latin letters like \"kya\", \"hai\", \"mein\", \"kaun\"), ALWAYS answer in Roman Hinglish (Latin letters) — NEVER Devanagari script.\n"
+        "- For capability questions (\"what can you do\", \"kya kar sakte ho\"), call get_capabilities. For Hinglish employee lookups (\"Finance me kaun kaun hai?\", \"Sales mein kaun?\"), call get_employees. For hypotheticals (\"if one moves\", \"agar 2 log aur\"), call simulate_headcount_change with move OR add (not both).\n"
+        "- Ground every employee fact, policy rule, citation, percentage, and total strictly in tool outputs.\n"
+        "- Employee records store only id, name, and department. Never invent salary, join date, manager, leave usage, claim history, or unstated policy rules.\n"
+        "- Never treat hypothetical scenarios as database modifications or claim records were changed.\n"
+        "- Keep policy units distinct (for example, per_trip vs per_year); never combine them into an unstated annual cap.\n"
+        "- Never dump raw JSON in the final answer.\n"
+        f"Available tools:\n{tools_text}"
+    )
+
+    tool_name_schema: dict = {"type": "string"}
+    if tool_names:
+        tool_name_schema["enum"] = list(dict.fromkeys(tool_names))
+
+    schema = {
+        "anyOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["call_tool"]},
+                    "tool": tool_name_schema,
+                    "arguments": {"type": "object"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["action", "tool", "arguments", "reason"],
+                "additionalProperties": False,
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["final"]},
+                    "answer": {"type": "string"},
+                },
+                "required": ["action", "answer"],
+                "additionalProperties": False,
+            },
+        ]
+    }
+
+    parsed = request_structured_json(
+        messages=messages,
+        instructions=instructions,
+        schema=schema,
+        schema_name="agent_step",
+        max_tokens=max_tokens,
+        retry_on_json_error=True,
+    )
+    action = parsed.get("action")
+    if action == "call_tool":
+        if (
+            not isinstance(parsed.get("tool"), str)
+            or not parsed["tool"].strip()
+            or not isinstance(parsed.get("arguments"), dict)
+        ):
+            raise ModelJSONError("The agent returned a malformed tool call.")
+        if tool_names and parsed["tool"] not in tool_names:
+            raise ModelJSONError("The agent selected an unknown tool.")
+        return {
+            "action": "call_tool",
+            "tool": parsed["tool"].strip(),
+            "arguments": parsed["arguments"],
+            "reason": parsed.get("reason") if isinstance(parsed.get("reason"), str) else "",
+        }
+    if action == "final":
+        answer = parsed.get("answer")
+        if not isinstance(answer, str) or not answer.strip():
+            raise ModelJSONError("The agent returned an empty final answer.")
+        return {"action": "final", "answer": answer.strip()}
+    raise ModelJSONError("The agent returned an unsupported action.")
 def request_reply(question: str) -> str:
     return request_structured_reply(
         question, INSTRUCTIONS, DEPARTMENT_SCHEMA, "department_lookup"
@@ -149,7 +366,7 @@ Rules:
 
     return request_structured_reply(
         message, instructions, schema,
-        "policy_answer", max_tokens=260
+        "policy_answer", max_tokens=600
     )
 
 

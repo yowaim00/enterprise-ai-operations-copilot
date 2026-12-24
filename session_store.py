@@ -76,6 +76,33 @@ class SessionStore:
         except RedisError:
             logger.warning("redis_history_write_unavailable")
 
+    def get_state(self, username: str, session_id: UUID) -> dict:
+        if self.client is None:
+            return {}
+        try:
+            raw = self.client.get(state_key(username, session_id))
+            if not raw:
+                return {}
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {}
+        except (RedisError, ValueError, TypeError):
+            logger.warning("redis_state_read_unavailable")
+            return {}
+
+    def put_state(
+        self, username: str, session_id: UUID, state: dict, ttl: int = SESSION_TTL
+    ) -> None:
+        if self.client is None or not isinstance(state, dict):
+            return
+        try:
+            self.client.set(
+                state_key(username, session_id),
+                json.dumps(state, default=str),
+                ex=ttl,
+            )
+        except (RedisError, ValueError, TypeError):
+            logger.warning("redis_state_write_unavailable")
+
 
 def memory_key(username: str, session_id: UUID) -> str:
     return f"ops:memory:{username}:{session_id}"
@@ -83,6 +110,10 @@ def memory_key(username: str, session_id: UUID) -> str:
 
 def history_key(username: str, session_id: UUID) -> str:
     return f"ops:history:{username}:{session_id}"
+
+
+def state_key(username: str, session_id: UUID) -> str:
+    return f"ops:state:{username}:{session_id}"
 
 
 def cache_key(username: str, question: str) -> str:

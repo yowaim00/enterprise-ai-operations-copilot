@@ -3,9 +3,12 @@ import re
 
 import psycopg
 
+from sqlglot import exp
+
 from database import execute_read_only_query
 from magnitude_client import ModelReplyError, request_sql, request_sql_answer
-from sql_guardrails import ALLOWED_SCHEMA, has_employee_data_intent, is_write_request, validate_sql
+from response_validation import department_counts
+from sql_guardrails import ALLOWED_SCHEMA, has_employee_data_intent, is_write_request, parse_select, validate_sql
 
 _AVAILABLE_COLUMNS_TEXT = ", ".join(ALLOWED_SCHEMA["employees"].keys())
 
@@ -31,7 +34,22 @@ _SALARY_TERMS = re.compile(
     re.IGNORECASE,
 )
 _JOIN_DATE_TERMS = re.compile(
-    r"\b(?:join(?:ed|ing)?|hire[d]?|start\s+date|onboard(?:ed|ing)?|tenure)\b",
+    r"\b(?:"
+    r"join(?:ing)?\s+dates?|"
+    r"hire[d]?\s+dates?|"
+    r"start\s+dates?|"
+    r"when\s+(?:did|was|were)\b.{0,40}\b(?:join(?:ed)?|hire[d]?|onboard(?:ed)?|start(?:ed)?)|"
+    r"date\b.{0,30}\b(?:joined|hired|started|onboarded)|"
+    r"onboard(?:ed|ing)?(?:\s+date)?|"
+    r"tenure|"
+    r"kab\s+join\b|"
+    r"join\s+kab\b|"
+    r"joining\s+(?:day|month|year|time)"
+    r")\b",
+    re.IGNORECASE,
+)
+_FORBIDDEN_FAKE_ALIAS_PATTERN = re.compile(
+    r"(?:leave|sick|annual|vacation|pto|salar|bonus|wage|payroll|compensation|ctc|hire_?date|join(?:ing)?_?date|start_?date|manager|boss|supervisor|claim|reimburs)",
     re.IGNORECASE,
 )
 _MANAGER_TERMS = re.compile(
@@ -203,6 +221,48 @@ def _check_unavailable_attribute(question):
     return None
 
 
+def _format_pct(value):
+    rounded = round(value, 2)
+    return f"{int(rounded)}" if rounded == int(rounded) else f"{rounded:g}"
+
+
+def _find_forbidden_alias(query):
+    tree = parse_select(query)
+    if tree is None:
+        return None
+    for alias in tree.find_all(exp.Alias):
+        alias_name = alias.alias.strip()
+        if _FORBIDDEN_FAKE_ALIAS_PATTERN.search(alias_name):
+            return alias_name
+    return None
+
+
+def _headcount_comparison(question, query, rows):
+    if not re.search(r"\b(?:compare|comparison|vs\.?|versus)\b", question, re.IGNORECASE):
+        return None
+    counts = department_counts(query, rows)
+    if not counts:
+        return None
+    higher, lower = sorted(counts, key=counts.get, reverse=True)
+    summary = f"{higher}: {counts[higher]}. {lower}: {counts[lower]}."
+    difference = counts[higher] - counts[lower]
+    if difference == 0:
+        return f"{summary} Both departments have the same headcount."
+    unit = "employee" if difference == 1 else "employees"
+    pct_smaller = (difference * 100.0) / counts[higher]
+    if counts[lower] > 0:
+        pct_more = (difference * 100.0) / counts[lower]
+        return (
+            f"{summary} {higher} has {difference} more {unit} than {lower}. "
+            f"{higher} has {_format_pct(pct_more)}% more than {lower}, "
+            f"and {lower} is {_format_pct(pct_smaller)}% smaller than {higher}."
+        )
+    return (
+        f"{summary} {higher} has {difference} more {unit} than {lower}. "
+        f"{lower} is {_format_pct(pct_smaller)}% smaller than {higher}."
+    )
+
+
 def run_sql_analytics(question):
     if is_write_request(question):
         return {"answer": "Only read-only SQL operations are supported.", "rows": [], "executed": False}
@@ -227,6 +287,16 @@ def run_sql_analytics(question):
     query = validate_sql(reply.get("sql")) if isinstance(reply, dict) else None
     if query is None:
         return {"answer": "I could not generate a valid query for the available employee data.", "rows": [], "executed": False}
+    forbidden_alias = _find_forbidden_alias(query)
+    if forbidden_alias is not None:
+        return {
+            "answer": (
+                f"'{forbidden_alias}' is unavailable in the employee database "
+                f"(only {_AVAILABLE_COLUMNS_TEXT} are recorded), so I cannot calculate or report it from employee records."
+            ),
+            "rows": [],
+            "executed": False,
+        }
     try:
         rows = execute_read_only_query(query)
     except (psycopg.ProgrammingError, psycopg.errors.QueryCanceled):
@@ -235,6 +305,10 @@ def run_sql_analytics(question):
         return {"answer": "I could not generate a valid query for the available employee data.", "rows": [], "executed": False}
     if not rows:
         return {"answer": "No matching records were found.", "sql": query, "rows": [], "executed": True}
+
+    comparison = _headcount_comparison(question, query, rows)
+    if comparison:
+        return {"answer": comparison, "sql": query, "rows": rows, "executed": True}
 
     try:
         reply = json.loads(request_sql_answer(question, rows))

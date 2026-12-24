@@ -67,7 +67,7 @@ The semantic policy node embeds the question, retrieves up to two policy section
 
 The model-enabled preview can enable `USE_SQL_ANALYTICS=1`. LangGraph routes employee data and reporting questions to `run_sql_analytics()`. Magnitude receives the allowlisted employee schema and proposes a SQL query. SQLGlot parses a single SELECT, checks nested operations and supported functions, restricts table and column names, explicitly qualifies tables with public, and caps the returned rows at 100. The analytics pipeline checks common write intents before calling the model. PostgreSQL execution validates again and runs as `ops_reader` in a read-only transaction with a five-second statement timeout.
 
-The local model summarizes the database rows. The authenticated chat response includes the executed SQL and result rows so the result can be inspected independently of the generated summary. Unsupported queries and attempted writes return no SQL or rows. The default demo retains its parameterized headcount path. The model-enabled preview has been verified with supported synthetic questions; broader query and summary accuracy remain part of evaluation.
+The local model normally summarizes the database rows. For explicit comparisons with two grouped department counts, Python reports both counts and their difference or a tie. The validator independently derives the allowed difference from the same rows. The authenticated chat response includes the executed SQL and result rows so the result can be inspected independently of the generated summary. Unsupported queries and attempted writes return no SQL or rows. The default demo retains its parameterized headcount path. The model-enabled preview has been verified with supported synthetic questions. Broader query and summary accuracy remain part of evaluation.
 
 ### Database-backed authentication and UI
 
@@ -88,6 +88,12 @@ A final graph node validates numeric claims against the cited policy body or ret
 The final validation node in response_validation.py checks numeric claims against cited policy text or returned SQL rows. It supports a bounded set of derived policy values, such as the sum of two cited allowances. SQL summaries can be grounded by numbers or matching names and departments. These checks cover specific grounding signals, with semantic applicability still subject to evaluation.
 
 qa_eval.py records routes, SQL, rows, citations and validation results for the 40-case suite and keeps the specified conversation groups together. Round 4 recorded 36/40 strict passes and four partials. Routing and validation each passed 40/40, and the read-only snapshots confirmed intact fixtures.
+
+### Phase 2 opt-in multi-tool agent
+
+When `USE_TOOL_AGENT=1`, `main.py` invokes `agent_loop.tool_agent_graph` (`START -> guard -> {validate | agent_step} -> {execute_tool -> {agent_step | finalize} | finalize} -> validate -> END`) instead of legacy `chat_graph`, and persists verified per-user Redis `session_state` (`ops:state:{username}:{session_id}`) in `session_store.py`. `agent_tools.py` exposes eight typed read-only tools backed by `%s`-parameterized helpers in `database.py` (`SET TRANSACTION READ ONLY`, `statement_timeout = '5s'`, explicit `search_path`). `magnitude_client.py` reads `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, and `LLM_TIMEOUT_SECONDS`, distinguishes `ModelTimeoutError` from `ModelJSONError`, and retries truncated/invalid JSON once.
+
+`agent_loop.py` merges `id`-keyed employee rows across sequential lookups, keeps `evidence_text` strictly to verbatim policy excerpts, and passes tool-computed numbers via `extra_evidence_numbers` to `validate_response()`. `sql_guardrails.py` blocks move/transfer writes while exempting non-destructive hypotheticals; `sql_analytics.py` blocks unavailable HR aliases via regex (`_FORBIDDEN_FAKE_ALIAS_PATTERN`). `qa_dec24_eval.py` automates the 40-question adversarial Dec 24 suite plus `8x3` repeats with transparent heuristic grading (distinct from manual review). Unit-mismatch checks in `response_validation.py` require expense/currency context so mixed `top_k=4` leave searches do not trigger false positives.
 
 ## Reference
 

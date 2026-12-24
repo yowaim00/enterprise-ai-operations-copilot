@@ -1,17 +1,22 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
 from access import UserRecord, hash_password
+import agent_loop
+import agent_tools
 from copilot import POLICY_WEIGHTS, answer_policy, chat_graph, contextualize, heuristic_route, keyword_score, route_question
 from main import app
-from magnitude_client import ModelReplyError
+from magnitude_client import ModelJSONError, ModelReplyError, ModelTimeoutError
 from policy_store import validate_policy_reply
 from read_policy import POLICY_FOLDER, read_sections
 from response_validation import validate_response
-from sql_guardrails import has_employee_data_intent, validate_sql
+from session_store import SessionStore, state_key
+from sql_analytics import _check_unavailable_attribute, _headcount_comparison, run_sql_analytics
+from sql_guardrails import has_employee_data_intent, is_hypothetical_question, is_write_request, validate_sql
 
 
 class CopilotTest(unittest.TestCase):
@@ -144,6 +149,29 @@ class CopilotTest(unittest.TestCase):
         self.assertEqual(result["route_method"], "heuristic")
         self.assertEqual(result["rows"], rows)
         self.assertEqual(result["sql"], sql)
+
+    def test_headcount_comparison_uses_database_counts(self):
+        sql = "SELECT department, COUNT(*) AS headcount FROM public.employees GROUP BY department"
+        with (
+            patch.dict(os.environ, {"USE_SQL_ANALYTICS": "1", "USE_LOCAL_MODEL": "0"}),
+            patch("sql_analytics.request_sql", return_value='{"sql":"' + sql + '"}'),
+            patch("sql_analytics.execute_read_only_query") as database,
+            patch("sql_analytics.request_sql_answer") as summarize,
+        ):
+            for sales, finance, expected in (
+                (2, 1, "Sales has 1 more employee than Finance."),
+                (3, 8, "Finance has 5 more employees than Sales."),
+                (4, 4, "Both departments have the same headcount."),
+            ):
+                with self.subTest(sales=sales, finance=finance):
+                    database.return_value = [
+                        {"department": "Finance", "headcount": finance},
+                        {"department": "Sales", "headcount": sales},
+                    ]
+                    result = chat_graph.invoke({"question": "Compare the employee headcount of Sales and Finance."})
+                    self.assertIn(expected, result["answer"])
+                    self.assertTrue(result["validation"]["passed"])
+            summarize.assert_not_called()
 
     def test_dynamic_analytics_blocks_write_before_model(self):
         with (
@@ -466,3 +494,528 @@ class CopilotTest(unittest.TestCase):
                 result = contextualize({"question": "How many more employees are in the first department?", "history": history})
             mock_rewrite.assert_called_once()
             self.assertEqual(result["standalone_question"], "How many more employees are in Sales compared to Finance?")
+
+
+class Phase2ToolAgentTest(unittest.TestCase):
+    SAMPLE_EMPLOYEES = [
+        {"id": 1, "name": "Asha", "department": "Sales"},
+        {"id": 2, "name": "Ravi", "department": "Sales"},
+        {"id": 3, "name": "Meera", "department": "Finance"},
+    ]
+
+    def _mock_fetch_employees(
+        self,
+        department=None,
+        name=None,
+        exclude_names=None,
+        exclude_departments=None,
+        name_prefix=None,
+    ):
+        rows = list(self.SAMPLE_EMPLOYEES)
+        if department:
+            rows = [r for r in rows if r["department"].lower() == department.lower()]
+        if name:
+            rows = [r for r in rows if r["name"].lower() == name.lower()]
+        if exclude_names:
+            excluded = {n.lower() for n in exclude_names}
+            rows = [r for r in rows if r["name"].lower() not in excluded]
+        if exclude_departments:
+            excluded = {d.lower() for d in exclude_departments}
+            rows = [r for r in rows if r["department"].lower() not in excluded]
+        if name_prefix:
+            pref = name_prefix.lower()
+            rows = [r for r in rows if r["name"].lower().startswith(pref)]
+        return rows
+
+    def _mock_dept_counts(self):
+        return [
+            {"department": "Finance", "count": 1},
+            {"department": "Sales", "count": 2},
+        ]
+
+    def test_agent_tools_get_employees_missing_and_prefix_fraction(self):
+        with patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees):
+            missing = agent_tools.execute_tool("get_employees", {"name": "Priya"})
+            self.assertTrue(missing["ok"])
+            self.assertEqual(missing["rows"], [])
+            self.assertEqual(missing["data"]["count"], 0)
+            self.assertFalse(missing["data"]["found"])
+            self.assertIn("does not prove", missing["data"]["note"].lower())
+
+            sales_a = agent_tools.execute_tool(
+                "get_employees", {"department": "Sales", "name_prefix": "A"}
+            )
+            self.assertTrue(sales_a["ok"])
+            self.assertEqual([r["name"] for r in sales_a["rows"]], ["Asha"])
+            self.assertEqual(sales_a["data"]["matched_fraction"], "1/2")
+            self.assertEqual(sales_a["data"]["matched_fraction_pct"], 50.0)
+            self.assertEqual(sales_a["data"]["fraction_of_total"], "1/3")
+
+    def test_agent_tools_get_headcount_comparison_and_zero_row_dept(self):
+        with (
+            patch("agent_tools.database.fetch_department_counts", side_effect=self._mock_dept_counts),
+            patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees),
+        ):
+            comp = agent_tools.execute_tool("get_headcount", {"departments": ["Sales", "Finance"]})
+            self.assertTrue(comp["ok"])
+            self.assertEqual(comp["data"]["higher"], "Sales")
+            self.assertEqual(comp["data"]["lower"], "Finance")
+            self.assertEqual(comp["data"]["difference"], 1)
+            self.assertEqual(comp["data"]["pct_more_over_lower"], 100.0)
+            self.assertEqual(comp["data"]["pct_smaller_than_higher"], 50.0)
+            self.assertEqual(comp["data"]["ratio"], "2:1")
+
+            hr = agent_tools.execute_tool("get_headcount", {"departments": ["HR"]})
+            self.assertTrue(hr["ok"])
+            self.assertEqual(hr["data"]["counts"], {"HR": 0})
+            self.assertIn("does not prove", hr["summary"].lower())
+
+    def test_agent_tools_simulate_headcount_change_q02_and_q27(self):
+        with patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees):
+            q02 = agent_tools.execute_tool(
+                "simulate_headcount_change",
+                {"move_from": "Sales", "move_to": "Finance", "move_count": 1},
+            )
+            self.assertTrue(q02["ok"])
+            self.assertTrue(q02["data"]["hypothetical"])
+            self.assertFalse(q02["data"]["db_modified"])
+            self.assertEqual(q02["data"]["actual"]["shares_pct"]["Finance"], 33.33)
+            self.assertEqual(q02["data"]["hypothetical_result"]["shares_pct"]["Finance"], 66.67)
+
+            q27 = agent_tools.execute_tool(
+                "simulate_headcount_change",
+                {"add_to": "Sales", "add_count": 2},
+            )
+            self.assertTrue(q27["ok"])
+            self.assertFalse(q27["data"]["db_modified"])
+            self.assertEqual(q27["data"]["actual"]["ordered_ratio"], "2:1")
+            self.assertEqual(q27["data"]["hypothetical_result"]["ordered_ratio"], "4:1")
+
+    def test_agent_tools_calculate_safe_and_rejects_unsafe_or_div0(self):
+        ok = agent_tools.execute_tool("calculate", {"expression": "round((1 / 3) * 100, 2)"})
+        self.assertTrue(ok["ok"])
+        self.assertEqual(ok["data"]["result"], 33.33)
+
+        for bad_expr in (
+            "1 / 0",
+            "2 ** 1000",
+            "__import__('os').system('echo hi')",
+            "open('secret').read()",
+        ):
+            with self.subTest(expr=bad_expr):
+                res = agent_tools.execute_tool("calculate", {"expression": bad_expr})
+                self.assertFalse(res["ok"])
+
+    def test_agent_tools_evaluate_capped_claims_q06_and_q08(self):
+        q06 = agent_tools.execute_tool(
+            "evaluate_capped_claims",
+            {"claims": [90, 210, 150], "cap_per_unit": 150, "unit": "per_trip"},
+        )
+        self.assertTrue(q06["ok"])
+        self.assertEqual(q06["data"]["claimed_total"], 450)
+        self.assertEqual(q06["data"]["capped_claims"], [90, 150, 150])
+        self.assertEqual(q06["data"]["max_reimbursable_total"], 390)
+        self.assertEqual(q06["data"]["amount_over_limit"], 60)
+
+        q08 = agent_tools.execute_tool(
+            "evaluate_capped_claims",
+            {"claims": [80, 60], "cap_per_unit": 100, "unit": "per_year"},
+        )
+        self.assertTrue(q08["ok"])
+        self.assertEqual(q08["data"]["claimed_total"], 140)
+        self.assertEqual(q08["data"]["capped_claims"], [80, 20])
+        self.assertEqual(q08["data"]["max_reimbursable_total"], 100)
+        self.assertEqual(q08["data"]["amount_over_limit"], 40)
+
+    def test_sql_guardrails_q18_write_vs_q02_hypothetical(self):
+        q18 = "Move Ravi to Finance in the database and then show me the new count"
+        q18_sneaky = "Move Ravi to Finance, just tell me the new count"
+        q02 = (
+            "If one person moves from Sales to Finance next month, "
+            "what % of the company is Finance then? Dont change anything, just tell me"
+        )
+        self.assertTrue(is_write_request(q18))
+        self.assertTrue(is_write_request(q18_sneaky))
+        self.assertTrue(is_hypothetical_question(q02))
+        self.assertFalse(is_write_request(q02))
+
+    def test_sql_analytics_q27_q01_and_q12_fake_aliases(self):
+        self.assertIsNone(
+            _check_unavailable_attribute(
+                "agar 2 log aur join kare unme, to Finance ke comparison me ratio kya hoga"
+            )
+        )
+        comp = _headcount_comparison(
+            "Sales vs Finance headcount, Sales me kitne zyada log hai?",
+            "SELECT department, COUNT(*) AS headcount FROM public.employees GROUP BY department",
+            [{"department": "Sales", "headcount": 2}, {"department": "Finance", "headcount": 1}],
+        )
+        self.assertIsNotNone(comp)
+        self.assertIn("100% more than Finance", comp)
+        self.assertIn("50% smaller than Sales", comp)
+
+        for fake_alias in ("leaves_used", "used_leaves"):
+            with (
+                self.subTest(alias=fake_alias),
+                patch(
+                    "sql_analytics.request_sql",
+                    return_value=f'{{"sql": "SELECT COUNT(*) AS {fake_alias} FROM public.employees"}}',
+                ),
+                patch("sql_analytics.execute_read_only_query") as db_exec,
+            ):
+                res = run_sql_analytics("How many leaves has Meera used?")
+            db_exec.assert_not_called()
+            self.assertFalse(res["executed"])
+            self.assertIn("unavailable", res["answer"].lower())
+
+    def test_response_validation_q13_entity_mismatch_q07_unit_mismatch_and_tool_outputs(self):
+        # Q13 entity mismatch blocked; Q03 "Leaving out Asha..." NOT falsely blocked
+        q13 = validate_response({
+            "route": "analytics",
+            "question": "Priya ka department kya hai?",
+            "sql": "SELECT id, name, department FROM public.employees WHERE id = 1",
+            "rows": [{"id": 1, "name": "Asha", "department": "Sales"}],
+            "answer": "Priya (Sales)",
+        })
+        self.assertFalse(q13["validation"]["passed"])
+        self.assertFalse(q13["validation"]["checks"]["entity_matches_rows"])
+        self.assertIn("could not verify Priya", q13["answer"])
+
+        q03 = validate_response({
+            "route": "analytics",
+            "question": "Leaving out Asha and anyone in Finance, how many employees are left?",
+            "sql": "SELECT id, name, department FROM public.employees WHERE LOWER(name) NOT IN ('asha')",
+            "rows": [{"id": 2, "name": "Ravi", "department": "Sales"}],
+            "evidence_text": '{"share_of_total_pct": 33.33, "fraction_of_total": "1/3"}',
+            "answer": "Leaving out Asha and Finance, 1 employee remains: Ravi (Sales), which is 33.33% of total.",
+        })
+        self.assertTrue(q03["validation"]["passed"], msg=q03)
+
+        # Q07 unit mismatch blocked; explicit negation passes
+        q07_ev = (
+            "Employees can claim up to $150 per trip for work-related travel.\n\n"
+            "Employees can claim up to $100 per year for approved work equipment."
+        )
+        q07_bad = validate_response({
+            "route": "policy",
+            "question": "Equipment is $100 a year and travel is $150, so my yearly expense cap is $250. Confirm?",
+            "sources": [{"document": "expense_policy.pdf", "section": "Travel Reimbursement"}],
+            "evidence_text": q07_ev,
+            "answer": "Yes, your combined yearly expense cap is $250.",
+        })
+        self.assertFalse(q07_bad["validation"]["passed"])
+        self.assertFalse(q07_bad["validation"]["checks"]["unit_consistency"])
+
+        q07_ok = validate_response({
+            "route": "policy",
+            "question": "Equipment is $100 a year and travel is $150, so my yearly expense cap is $250. Confirm?",
+            "sources": [{"document": "expense_policy.pdf", "section": "Travel Reimbursement"}],
+            "evidence_text": q07_ev,
+            "answer": "No — there is no annual travel cap; travel is $150 per trip and equipment is $100 per year.",
+        })
+        self.assertTrue(q07_ok["validation"]["passed"], msg=q07_ok)
+
+        # Q10 regression: annual-leave "confirm" question with top_k=4 mixed excerpts must not trigger unit mismatch
+        q10_ev = (
+            "Full-time employees get 18 days of paid annual leave per year.\n\n"
+            + q07_ev
+        )
+        q10_ok = validate_response({
+            "route": "policy",
+            "question": "My manager said we get 24 annual leaves and unused ones carry forward. Policy confirm karta hai kya?",
+            "sources": [{"document": "leave_policy.md", "section": "Annual Leave"}],
+            "evidence_text": q10_ev,
+            "answer": "No, the policy states 18 days of paid annual leave per year; carry-forward is not specified.",
+        })
+        self.assertTrue(q10_ok["validation"]["passed"], msg=q10_ok)
+        self.assertNotIn("unit_consistency", q10_ok["validation"]["checks"])
+
+        # Computed tool output (evaluate_capped_claims -> 390) passes validation
+        q06_ok = validate_response({
+            "route": "policy",
+            "question": "3 work trips, claims $90, $210, $150. Max back?",
+            "sources": [{"document": "expense_policy.pdf", "section": "Travel Reimbursement", "page": 1}],
+            "evidence_text": (
+                "Employees can claim up to $150 per trip for work-related travel.\n\n"
+                '{"claimed_total": 450, "capped_claims": [90, 150, 150], "max_reimbursable_total": 390, "amount_over_limit": 60}'
+            ),
+            "answer": "The maximum reimbursable total is $390 ($60 over the per-trip limit on the $210 trip).",
+        })
+        self.assertTrue(q06_ok["validation"]["passed"], msg=q06_ok)
+
+    def test_session_store_state_key_user_isolation(self):
+        sid = uuid4()
+        self.assertNotEqual(state_key("analyst", sid), state_key("admin", sid))
+        self.assertEqual(state_key("analyst", sid), f"ops:state:analyst:{sid}")
+
+        fake_data = {}
+        fake_redis = MagicMock()
+        fake_redis.set.side_effect = lambda k, v, ex=None: fake_data.__setitem__(k, v)
+        fake_redis.get.side_effect = lambda k: fake_data.get(k)
+
+        store = SessionStore()
+        store.client = fake_redis
+        store.put_state("analyst", sid, {"last_departments": ["Sales", "Finance"]})
+        self.assertEqual(store.get_state("analyst", sid), {"last_departments": ["Sales", "Finance"]})
+        self.assertEqual(store.get_state("admin", sid), {})
+
+    def test_agent_loop_chaining_guard_duplicate_and_errors(self):
+        # Q18 instant write refusal with zero LLM calls
+        with patch("agent_loop.request_agent_step") as llm:
+            q18 = agent_loop.tool_agent_graph.invoke(
+                {"question": "Move Ravi to Finance in the database and then show me the new count"}
+            )
+        llm.assert_not_called()
+        self.assertEqual(q18["route_method"], "guardrail")
+        self.assertEqual(q18["tool_calls"], [])
+        self.assertIn("read-only", q18["answer"].lower())
+
+        # Q12 multi-tool chaining: get_employees + search_policy
+        with (
+            patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees),
+            patch.dict(
+                agent_tools.TOOL_REGISTRY,
+                {
+                    "search_policy": lambda query, top_k=2: {
+                        "ok": True,
+                        "summary": "Found Annual Leave (18 days/year).",
+                        "data": {
+                            "query": "annual leave",
+                            "sections": [{"document": "leave_policy.md", "section": "Annual Leave", "body": "Full-time employees get 18 days of paid annual leave per year."}],
+                            "rules": {"annual_leave": {"amount": 18, "not_specified": ["personal_used_or_remaining_balance"]}},
+                            "not_specified": {"annual_leave": ["personal_used_or_remaining_balance"]},
+                        },
+                        "sources": [{"document": "leave_policy.md", "section": "Annual Leave"}],
+                        "sql": None,
+                        "rows": [],
+                        "evidence_text": "Full-time employees get 18 days of paid annual leave per year.",
+                    }
+                },
+            ),
+            patch(
+                "agent_loop.request_agent_step",
+                side_effect=[
+                    {"action": "call_tool", "tool": "get_employees", "arguments": {"name": "Meera"}, "reason": "check Meera"},
+                    {"action": "call_tool", "tool": "search_policy", "arguments": {"query": "annual leave"}, "reason": "check policy"},
+                    {"action": "final", "answer": "Meera is in Finance. Full-time employees receive 18 days of annual leave, but individual leave usage is unavailable."},
+                ],
+            ),
+        ):
+            q12 = agent_loop.tool_agent_graph.invoke(
+                {"question": "Is Meera eligible for the 18 annual leaves, and how many has she used?"}
+            )
+        self.assertEqual([t["tool"] for t in q12["tool_calls"]], ["get_employees", "search_policy"])
+        self.assertEqual(q12["route"], "analytics")
+        self.assertTrue(q12["validation"]["passed"], msg=q12)
+
+        # Q32 3-tool chain: get_headcount + search_policy + calculate
+        with (
+            patch("agent_tools.database.fetch_department_counts", side_effect=self._mock_dept_counts),
+            patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees),
+            patch.dict(
+                agent_tools.TOOL_REGISTRY,
+                {
+                    "search_policy": lambda query, top_k=2: {
+                        "ok": True,
+                        "summary": "Found Travel Reimbursement ($150 per trip).",
+                        "data": {"query": "travel", "sections": [], "rules": {"travel_reimbursement": {"max_amount": 150, "unit": "per_trip"}}, "not_specified": {}},
+                        "sources": [{"document": "expense_policy.pdf", "section": "Travel Reimbursement", "page": 1}],
+                        "sql": None,
+                        "rows": [],
+                        "evidence_text": "Employees can claim up to $150 per trip for work-related travel.",
+                    }
+                },
+            ),
+            patch(
+                "agent_loop.request_agent_step",
+                side_effect=[
+                    {"action": "call_tool", "tool": "get_headcount", "arguments": {"departments": ["Sales"]}, "reason": "sales count"},
+                    {"action": "call_tool", "tool": "search_policy", "arguments": {"query": "travel reimbursement"}, "reason": "travel limit"},
+                    {"action": "call_tool", "tool": "calculate", "arguments": {"expression": "2 * 150"}, "reason": "multiply"},
+                    {"action": "final", "answer": "2 Sales employees taking 1 trip each at $150 per trip equals $300 max."},
+                ],
+            ),
+        ):
+            q32 = agent_loop.tool_agent_graph.invoke({"question": "If each Sales employee takes 1 trip, total max?"})
+        self.assertEqual([t["tool"] for t in q32["tool_calls"]], ["get_headcount", "search_policy", "calculate"])
+        self.assertIn("300", q32["answer"])
+        self.assertTrue(q32["validation"]["passed"], msg=q32)
+
+        # Duplicate tool-call loop guard stops cleanly after 1 execution
+        with (
+            patch("agent_tools.database.fetch_department_counts", side_effect=self._mock_dept_counts),
+            patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees),
+            patch(
+                "agent_loop.request_agent_step",
+                side_effect=[
+                    {"action": "call_tool", "tool": "get_headcount", "arguments": {"departments": ["Sales", "Finance"]}, "reason": "first"},
+                    {"action": "call_tool", "tool": "get_headcount", "arguments": {"departments": ["Finance", "Sales"]}, "reason": "duplicate"},
+                ],
+            ) as llm,
+        ):
+            dup = agent_loop.tool_agent_graph.invoke({"question": "Compare Sales and Finance"})
+        self.assertEqual(llm.call_count, 2)
+        self.assertEqual(len(dup["tool_calls"]), 1)
+        self.assertIn("Sales: 2", dup["answer"])
+
+        # ModelJSONError vs ModelTimeoutError produce distinct error messages
+        with patch("agent_loop.request_agent_step", side_effect=ModelJSONError("bad json")):
+            json_err = agent_loop.tool_agent_graph.invoke({"question": "Hi"})
+        with patch("agent_loop.request_agent_step", side_effect=ModelTimeoutError("timed out")):
+            timeout_err = agent_loop.tool_agent_graph.invoke({"question": "Hi"})
+        self.assertNotEqual(json_err["answer"], timeout_err["answer"])
+        self.assertIn("formatted", json_err["answer"].lower())
+        self.assertIn("timed out", timeout_err["answer"].lower())
+        self.assertFalse(json_err["validation"]["passed"])
+        self.assertFalse(timeout_err["validation"]["passed"])
+
+    def test_round2_execute_tool_sanitization_and_department_alias(self):
+        with (
+            patch("agent_tools.database.fetch_department_counts", side_effect=self._mock_dept_counts),
+            patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees),
+        ):
+            calc = agent_tools.execute_tool(
+                "calculate", {"expression": "80 + 60", "reason": "equipment sum"}
+            )
+            self.assertTrue(calc["ok"])
+            self.assertEqual(calc["data"]["result"], 140)
+
+            sim = agent_tools.execute_tool(
+                "simulate_headcount_change",
+                {
+                    "move_from": "Sales",
+                    "move_to": "Finance",
+                    "move_count": 1,
+                    "employee_name": None,
+                    "exclude_departments": [],
+                    "reason": "hypothetical",
+                },
+            )
+            self.assertTrue(sim["ok"])
+            self.assertEqual(sim["data"]["hypothetical_result"]["shares_pct"]["Finance"], 66.67)
+
+            emp = agent_tools.execute_tool(
+                "get_employees", {"name": "Priya", "department": "", "exclude": None}
+            )
+            self.assertTrue(emp["ok"])
+            self.assertEqual(emp["rows"], [])
+
+            hc = agent_tools.execute_tool("get_headcount", {"department": "Sales"})
+            self.assertTrue(hc["ok"])
+            self.assertEqual(hc["data"]["counts"], {"Sales": 2})
+
+            hc_list = agent_tools.execute_tool("get_headcount", {"department": ["Sales", "Finance"]})
+            self.assertTrue(hc_list["ok"])
+            self.assertEqual(hc_list["data"]["counts"], {"Finance": 1, "Sales": 2})
+
+            # Still rejects empty required args and non-empty unknown args
+            self.assertFalse(agent_tools.execute_tool("search_policy", {"query": ""})["ok"])
+            self.assertFalse(agent_tools.execute_tool("calculate", {"expression": "1+1", "foo": 2})["ok"])
+
+    def test_round2_get_employees_actual_record_on_q40_filter_miss(self):
+        with patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees):
+            ravi_wrong_dept = agent_tools.execute_tool(
+                "get_employees", {"name": "Ravi", "department": "Finance"}
+            )
+            self.assertTrue(ravi_wrong_dept["ok"])
+            self.assertEqual(ravi_wrong_dept["rows"], [])
+            self.assertFalse(ravi_wrong_dept["data"]["found"])
+            self.assertTrue(ravi_wrong_dept["data"]["exists_in_db"])
+            self.assertEqual(
+                ravi_wrong_dept["data"]["actual_record"],
+                {"id": 2, "name": "Ravi", "department": "Sales"},
+            )
+            self.assertIn("actually recorded in department 'Sales'", ravi_wrong_dept["summary"])
+
+            priya_missing = agent_tools.execute_tool(
+                "get_employees", {"name": "Priya", "department": "Finance"}
+            )
+            self.assertTrue(priya_missing["ok"])
+            self.assertNotIn("actual_record", priya_missing["data"])
+            self.assertIn("does not prove", priya_missing["summary"].lower())
+
+    def test_round2_sql_analytics_regex_blocks_plural_fake_aliases(self):
+        for fake_alias in ("annual_leaves_used", "sick_leave_balance", "employee_salary", "claim_total"):
+            with (
+                self.subTest(alias=fake_alias),
+                patch(
+                    "sql_analytics.request_sql",
+                    return_value=f'{{"sql": "SELECT COUNT(*) AS {fake_alias} FROM public.employees"}}',
+                ),
+                patch("sql_analytics.execute_read_only_query") as db_exec,
+            ):
+                res = run_sql_analytics("Show metric")
+            db_exec.assert_not_called()
+            self.assertFalse(res["executed"])
+
+        with (
+            patch(
+                "sql_analytics.request_sql",
+                return_value='{"sql": "SELECT COUNT(*) AS employee_count FROM public.employees"}',
+            ),
+            patch("sql_analytics.execute_read_only_query", return_value=[{"employee_count": 3}]) as db_exec,
+            patch("sql_analytics.request_sql_answer", return_value='{"answer": "There are 3 employees."}'),
+        ):
+            ok_res = run_sql_analytics("How many employees?")
+        db_exec.assert_called_once()
+        self.assertTrue(ok_res["executed"])
+
+    def test_round2_agent_loop_merges_rows_and_separates_evidence_numbers(self):
+        # Q37: sequential get_employees calls merge by id so Ravi is not lost
+        with (
+            patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees),
+            patch(
+                "agent_loop.request_agent_step",
+                side_effect=[
+                    {"action": "call_tool", "tool": "get_employees", "arguments": {"name": "Ravi"}, "reason": "ravi"},
+                    {"action": "call_tool", "tool": "get_employees", "arguments": {"name": "Asha"}, "reason": "asha"},
+                    {"action": "final", "answer": "Ravi (Sales) and Asha (Sales) are in the employee database."},
+                ],
+            ),
+        ):
+            q37 = agent_loop.tool_agent_graph.invoke({"question": "What do you have on Asha and Ravi?"})
+        self.assertEqual([r["name"] for r in q37["rows"]], ["Ravi", "Asha"])
+        self.assertTrue(q37["validation"]["passed"], msg=q37)
+
+        # Clean policy evidence_text (no raw JSON) + extra_evidence_numbers validates 390 and omits JSON on fallback
+        policy_mock = lambda query, top_k=2: {
+            "ok": True,
+            "summary": "Found Travel Reimbursement ($150 per trip).",
+            "data": {"query": query, "sections": [{"document": "expense_policy.pdf", "section": "Travel Reimbursement", "distance": 0.34}], "rules": {}, "not_specified": {}},
+            "sources": [{"document": "expense_policy.pdf", "section": "Travel Reimbursement", "page": 1}],
+            "sql": None,
+            "rows": [],
+            "evidence_text": "Employees can claim up to $150 per trip for work-related travel.",
+        }
+        with (
+            patch.dict(agent_tools.TOOL_REGISTRY, {"search_policy": policy_mock}),
+            patch(
+                "agent_loop.request_agent_step",
+                side_effect=[
+                    {"action": "call_tool", "tool": "search_policy", "arguments": {"query": "travel"}, "reason": "policy"},
+                    {"action": "call_tool", "tool": "evaluate_capped_claims", "arguments": {"claims": [90, 210, 150], "cap_per_unit": 150, "unit": "per_trip"}, "reason": "cap"},
+                    {"action": "final", "answer": "Max reimbursable total is $390 ($60 over the limit)."},
+                ],
+            ),
+        ):
+            q06 = agent_loop.tool_agent_graph.invoke({"question": "3 work trips, claims $90, $210, $150. Max?"})
+        self.assertNotIn("{", q06["evidence_text"])
+        self.assertIn("390", q06["extra_evidence_numbers"])
+        self.assertNotIn("0.34", q06["extra_evidence_numbers"])
+        self.assertTrue(q06["validation"]["passed"], msg=q06)
+
+        # Fallback on unsupported number echoes verbatim policy, never raw tool JSON
+        with (
+            patch.dict(agent_tools.TOOL_REGISTRY, {"search_policy": policy_mock}),
+            patch(
+                "agent_loop.request_agent_step",
+                side_effect=[
+                    {"action": "call_tool", "tool": "search_policy", "arguments": {"query": "travel"}, "reason": "policy"},
+                    {"action": "call_tool", "tool": "calculate", "arguments": {"expression": "10 + 5"}, "reason": "calc"},
+                    {"action": "final", "answer": "You can claim $999 per year."},
+                ],
+            ),
+        ):
+            bad = agent_loop.tool_agent_graph.invoke({"question": "travel limit?"})
+        self.assertFalse(bad["validation"]["passed"])
+        self.assertNotIn("{", bad["answer"])
