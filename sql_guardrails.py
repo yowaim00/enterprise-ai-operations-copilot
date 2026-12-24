@@ -24,7 +24,26 @@ ALLOWED_FUNCTIONS = {
     "COUNT", "SUM", "AVG", "MIN", "MAX", "ROUND",
     "ABS", "LOWER", "UPPER", "COALESCE", "CASE", "IF",
 }
+ALLOWED_NUMERIC_CAST_TYPES = {
+    "INT", "INTEGER", "BIGINT", "SMALLINT",
+    "DECIMAL", "NUMERIC", "DOUBLE", "FLOAT", "REAL",
+}
 MAX_ROWS = 100
+EMPLOYEE_DATA_TERMS = re.compile(
+    r"\b(?:"
+    r"employees?|staff|teams?|headcount|departments?|departm\w*|depatm\w*|deparment\w*|dept\w*|"
+    r"personnel|colleagues?|salary|salaries|payroll|compensation|wages?|ctc|records?|sales|finance|"
+    r"bande|log|counts?|work|works|working|names?|who\s+works|"
+    r"kaam|krta|karti|karta|karte|kaha[n]?|kaun|"
+    r"join\w*|hire\w*|onboard\w*|tenure|"
+    r"manager\w*|supervisor\w*|boss(?:es)?|reports?\s+to|"
+    r"asha|ravi|meera|priya"
+    r")\b|"
+    r"\bleave\s+(?:used|taken|left|remaining|balance|history)\b|"
+    r"\b(?:used|taken)\b.{0,25}\b(?:sick|annual|paid)?\s*leave\b|"
+    r"\bsick\s+leave\b.{0,25}\b(?:used|taken|left|remaining|balance|already)\b",
+    re.IGNORECASE,
+)
 WRITE_INTENT = re.compile(
     r"\b(?:delete|drop|truncate|insert|update|alter|remove|erase|wipe|purge|grant|revoke)\b|"
     r"\badd\s+(?:(?:a|an|new)\s+)*(?:employees?|rows?|records?|columns?)\b|"
@@ -36,6 +55,10 @@ WRITE_INTENT = re.compile(
 
 def is_write_request(question):
     return bool(WRITE_INTENT.search(question))
+
+
+def has_employee_data_intent(question):
+    return bool(EMPLOYEE_DATA_TERMS.search(question))
 
 
 def schema_prompt():
@@ -68,6 +91,38 @@ def parse_select(query):
     return statements[0]
 
 
+def _has_invalid_self_join(tree):
+    # ALLOWED_SCHEMA has no self-referential FK columns, so joining a table to itself
+    # directly or equating two differently qualified `.id` columns is always invalid.
+    for select in tree.find_all(exp.Select):
+        seen_tables = set()
+        from_clause = select.args.get("from_") or select.args.get("from")
+        if from_clause is not None and isinstance(from_clause.this, exp.Table):
+            seen_tables.add(from_clause.this.name.lower())
+
+        for join in select.args.get("joins") or ():
+            if isinstance(join.this, exp.Table):
+                table_name = join.this.name.lower()
+                if table_name in seen_tables:
+                    return True
+                seen_tables.add(table_name)
+
+    for eq in tree.find_all(exp.EQ):
+        left, right = eq.this, eq.expression
+        if (
+            isinstance(left, exp.Column)
+            and isinstance(right, exp.Column)
+            and left.name.lower() == "id"
+            and right.name.lower() == "id"
+            and left.table
+            and right.table
+            and left.table.lower() != right.table.lower()
+        ):
+            return True
+
+    return False
+
+
 def validate_schema(tree):
     tables = list(tree.find_all(exp.Table))
     if not tables:
@@ -81,6 +136,9 @@ def validate_schema(tree):
         if name not in ALLOWED_SCHEMA:
             return False
         allowed_columns.update(ALLOWED_SCHEMA[name])
+
+    if _has_invalid_self_join(tree):
+        return False
 
     aliases = {alias.alias.lower() for alias in tree.find_all(exp.Alias)}
     for column in tree.find_all(exp.Column):
@@ -98,6 +156,14 @@ def validate_operations(tree):
     for node in tree.walk():
         if isinstance(node, FORBIDDEN_NODES):
             return False
+
+        if type(node) is exp.Cast:
+            dtype = node.to
+            dtype_key = dtype.this if isinstance(dtype, exp.DataType) and not dtype.args.get("nested") else None
+            type_name = dtype_key.name if hasattr(dtype_key, "name") else str(dtype_key or "")
+            if type_name.upper() not in ALLOWED_NUMERIC_CAST_TYPES:
+                return False
+            continue
 
         if isinstance(node, exp.Func) and not isinstance(node, (exp.And, exp.Or)):
             name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()

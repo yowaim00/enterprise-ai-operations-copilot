@@ -55,13 +55,13 @@ Enter `sales employee kitne?` and expect `Sales headcount: 2`. The CLI tests sub
 
 PostgreSQL stores the synthetic employees and policy sections. The local app role uses SELECT privileges. Bootstrap uses a separate administrative connection, applies the schemas and loads data in one transaction, and prepares the application role. The application uses the same bootstrap in Compose and during Kubernetes startup.
 
-The local release is a bounded demonstration over synthetic records. The policy index uses deterministic lexical embeddings, and policy answers quote the selected source text. See the [README](README.md) for runnable examples. Cloud provisioning, production identity, broader semantic retrieval, and a dedicated frontend are future extensions.
+The local release is a bounded demonstration over synthetic records. The policy index uses deterministic lexical embeddings, and policy answers quote the selected source text. See the [README](README.md) for runnable examples. The model-enabled preview adds semantic retrieval and a dedicated Streamlit frontend. Cloud provisioning and production identity remain future extensions.
 
 ### Semantic policy walkthrough
 
 The Windows-local preview can enable `USE_SEMANTIC_POLICY=1` for bootstrap and the API. Bootstrap synchronizes the documents by document, heading and page. It reuses the stored semantic embedding when the text is unchanged, clears changed vectors, removes stale sections, and indexes sections that lack vectors using the quantized Nomic embedding model (768 dimensions). These steps run in the bootstrap transaction.
 
-The semantic policy node embeds the question, retrieves up to two policy sections by cosine distance, constructs numbered context, and calls Magnitude for a structured answer, source number and supporting quote. The application checks for a valid source number and an exact quote in the selected section before constructing the document citation. This validates the cited evidence's presence; it does not establish that every generated claim is supported. The default demo still uses its lexical, extractive policy route. The local model and embedding cache must be available when enabling semantic mode.
+The semantic policy node embeds the question, retrieves up to two policy sections by cosine distance, constructs numbered context, and calls Magnitude for a structured answer and a list of source IDs and supporting quotes. The application checks each cited quote against its section and deduplicates the citations. This validates the cited evidence's presence; it does not establish that every generated claim is supported. The default demo still uses its lexical, extractive policy route. The local model and embedding cache must be available when enabling semantic mode.
 
 ### Read-only analytics walkthrough
 
@@ -74,6 +74,20 @@ The local model summarizes the database rows. The authenticated chat response in
 Following the reference authentication design, bootstrap creates and seeds `auth.users` with PBKDF2-SHA256 password hashes, roles and active status for the two initial application accounts. Existing accounts are preserved on repeated bootstrap. The initial passwords are supplied only to bootstrap; the API uses the read-only database account to load users and the JWT signing secret to issue and verify tokens. Each protected request checks that the account is still active and uses its current database role. The analytics allowlist excludes the authentication schema. `/me` returns only the authenticated username and role; login also returns the token lifetime.
 
 The Streamlit UI calls the authenticated HTTP API and keeps its token in per-session state. It verifies the current profile through `/me` and clears invalid sessions and logout state. The UI dependencies are isolated in `.venv-ui` using `requirements-ui.txt`.
+
+### Conversation history
+
+Redis retains up to ten question-answer turns with a one-hour TTL, scoped to the authenticated username and chat session ID. The history endpoint returns the caller's own messages. The model-enabled general node receives up to six prior turns. A contextualization node rewrites dependent questions before routing, preserving common department-only follow-up intent through deterministic substitution. The API exposes the standalone interpretation and the frontend shows it when it differs from the original. Original write requests bypass rewriting. Model-based rewriting is still subject to intent-preservation evaluation.
+
+### Response validation walkthrough
+
+A final graph node validates numeric claims against the cited policy body or returned SQL rows. SQL summaries must also use at least some returned data. If the check fails, the response falls back to the available evidence with a visible validation warning. The policy quote check accepts a section heading together with exact supporting body text. An employee-data scope check also prevents out-of-domain model routes from initiating dynamic SQL. These checks detect a subset of grounding problems; broader question intent and semantic applicability still need evaluation.
+
+### Local QA
+
+The final validation node in response_validation.py checks numeric claims against cited policy text or returned SQL rows. It supports a bounded set of derived policy values, such as the sum of two cited allowances. SQL summaries can be grounded by numbers or matching names and departments. These checks cover specific grounding signals, with semantic applicability still subject to evaluation.
+
+qa_eval.py records routes, SQL, rows, citations and validation results for the 40-case suite and keeps the specified conversation groups together. Round 4 recorded 36/40 strict passes and four partials. Routing and validation each passed 40/40, and the read-only snapshots confirmed intact fixtures.
 
 ## Reference
 

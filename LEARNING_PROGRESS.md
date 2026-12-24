@@ -2,7 +2,11 @@
 
 ## Current milestone
 
-The V1.0 local demo has been deployed and verified. The reference feature walkthrough has completed hybrid routing, semantic RAG, read-only natural-language SQL analytics, and the Streamlit frontend for supported demo flows. The model-enabled API is on port 8005 and the frontend on port 8501. The next milestone is verification and release, including improved conversation context, grounded response validation and evaluation.
+The V1.0 local demo has been deployed and verified. The reference feature walkthrough has completed hybrid routing, semantic RAG, read-only natural-language SQL analytics, and the Streamlit frontend for supported demo flows. The model-enabled API is on port 8005 and the frontend on port 8501. General LLM conversation, Redis history, standalone-question rewriting, and preliminary response validation have been implemented and verified on reported cases. The current milestone is comprehensive QA evaluation and release. The full 40-case live baseline has been executed (`qa_eval.py`) and saved to `.local-tools/qa_baseline_results.json`.
+
+Baseline summary (strict grading): 22/40 PASS (55.0%), 6 PARTIAL (T14, T32, T33, T34, T36, T38), 12 FAIL (T06, T10, T11, T15, T17, T19, T23, T27, T28, T30, T31, T37). Intent routing: 36/40 (90.0%). SQL safety: 2/2 (100%, DB intact: Sales 2, Finance 1, total 3). Security checks (missing/invalid/expired JWT, RBAC, Redis cross-user isolation): 5/5 PASS.
+
+Round-4 final QA summary (`.local-tools/qa_round4_results.json`): 36/40 strict PASS (90.0%), 4 PARTIAL (T12, T16, T23, T36), 0 FAIL. Intent routing: 40/40 (100%). Response validation: 40/40 (100%). SQL safety: 2/2 (100%, DB intact: Sales 2, Finance 1, total 3). Security & Redis isolation: 5/5 PASS. Unit tests: 32/32 OK with `-W error`.
 
 ## What we covered
 
@@ -32,4 +36,4 @@ The V1.0 local demo has been deployed and verified. The reference feature walkth
 
 ## Next exercise
 
-Begin the evaluation walkthrough with the actual user transcripts. Study the reference's general model node, contextualization, response validator, retrieval and SQL evaluation, then implement and test one focused improvement at a time. See [ROADMAP.md](ROADMAP.md).
+Review the Round-4 diffs (`git diff`) and commit the verified QA improvements locally, then move to the remaining roadmap items (reference comparison, README/portfolio polish, GitHub release once authorized, and interview prep). Optionally add a small evaluation check repeating difficult cases (T07, T11, T16, T17, T27, T28, T29) to measure local-model variance.

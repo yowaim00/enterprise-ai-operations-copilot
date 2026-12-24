@@ -17,6 +17,12 @@ def render_message(message):
     route_method = reply["route_method"]
     cache_label = " · Cached" if reply.get("cached") else ""
     st.caption(f"{route.capitalize()} · Routing: {route_method}{cache_label}")
+    standalone = reply.get("standalone_question")
+    if standalone and message.get("question") and standalone != message["question"]:
+        st.caption(f"Interpreted as: {standalone}")
+    validation = reply.get("validation") or {}
+    for warning in validation.get("warnings", []):
+        st.warning(warning)
 
     if reply.get("sources"):
         st.markdown("**Policy sources**")
@@ -137,7 +143,7 @@ if question:
             reply = response.json()
             answer = reply["answer"]
             st.session_state.session_id = reply["session_id"]
-            message = {"role": "assistant", "content": answer, "response": reply}
+            message = {"role": "assistant", "content": answer, "response": reply, "question": question}
             st.session_state.messages.append(message)
             render_message(message)
         except (httpx2.HTTPError, ValueError, KeyError, TypeError):

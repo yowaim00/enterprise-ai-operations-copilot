@@ -1,4 +1,5 @@
 import hashlib
+import json
 import logging
 import os
 from functools import lru_cache
@@ -10,6 +11,7 @@ from redis import Redis, RedisError
 logger = logging.getLogger(__name__)
 SESSION_TTL = 3600
 CACHE_TTL = 60
+HISTORY_MAX_TURNS = 10
 
 
 @lru_cache(maxsize=1)
@@ -39,9 +41,48 @@ class SessionStore:
         except RedisError:
             logger.warning("redis_write_unavailable")
 
+    def history(self, username: str, session_id: UUID) -> list[dict[str, str]]:
+        if self.client is None:
+            return []
+        try:
+            raw = self.client.lrange(history_key(username, session_id), 0, -1)
+            messages = [json.loads(item) for item in raw]
+            if any(
+                not isinstance(message, dict)
+                or message.get("role") not in {"user", "assistant"}
+                or not isinstance(message.get("content"), str)
+                for message in messages
+            ):
+                return []
+            return messages
+        except (RedisError, ValueError):
+            logger.warning("redis_history_read_unavailable")
+            return []
+
+    def append_turn(self, username: str, session_id: UUID, question: str, answer: str) -> None:
+        if self.client is None:
+            return
+        key = history_key(username, session_id)
+        try:
+            with self.client.pipeline() as pipeline:
+                pipeline.rpush(
+                    key,
+                    json.dumps({"role": "user", "content": question}),
+                    json.dumps({"role": "assistant", "content": answer}),
+                )
+                pipeline.ltrim(key, -2 * HISTORY_MAX_TURNS, -1)
+                pipeline.expire(key, SESSION_TTL)
+                pipeline.execute()
+        except RedisError:
+            logger.warning("redis_history_write_unavailable")
+
 
 def memory_key(username: str, session_id: UUID) -> str:
     return f"ops:memory:{username}:{session_id}"
+
+
+def history_key(username: str, session_id: UUID) -> str:
+    return f"ops:history:{username}:{session_id}"
 
 
 def cache_key(username: str, question: str) -> str:

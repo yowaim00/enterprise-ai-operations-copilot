@@ -147,12 +147,12 @@ def build_policy_context(rows):
     return "\n\n".join(excerpts)
 
 
-def validate_policy_reply(reply, rows):
-    if not isinstance(reply, dict):
+def _validate_policy_source(entry, rows):
+    if not isinstance(entry, dict):
         return None
 
-    source_id = reply.get("source_id")
-    quote = reply.get("quote")
+    source_id = entry.get("source_id")
+    quote = entry.get("quote")
 
     if type(source_id) is not int:
         return None
@@ -166,9 +166,36 @@ def validate_policy_reply(reply, rows):
         return None
 
     if quote not in row[2]:
-        return None
+        prefix = row[1] + "\n"
+        if not quote.startswith(prefix) or not quote[len(prefix):].strip() or quote[len(prefix):] not in row[2]:
+            return None
 
     return row
+
+
+def validate_policy_reply(reply, rows):
+    if not isinstance(reply, dict):
+        return None
+
+    if "sources" in reply:
+        sources = reply.get("sources")
+        if not isinstance(sources, list) or not sources:
+            return None
+
+        selected_rows = []
+        seen_keys = set()
+        for entry in sources:
+            row = _validate_policy_source(entry, rows)
+            if row is None:
+                return None
+            key = (row[0], row[1], row[3])
+            if key not in seen_keys:
+                seen_keys.add(key)
+                selected_rows.append(row)
+
+        return selected_rows or None
+
+    return _validate_policy_source(reply, rows)
 
 
 def generate_policy_reply(question, connection):
@@ -183,13 +210,15 @@ def generate_policy_reply(question, connection):
     context = build_policy_context(rows)
     reply = json.loads(request_policy_answer(question, context))
 
-    row = validate_policy_reply(reply, rows)
+    validated = validate_policy_reply(reply, rows)
 
-    if row is None:
+    if validated is None:
         return None
+
+    selected_rows = validated if isinstance(validated, list) else [validated]
 
     answer = reply.get("answer")
     if not isinstance(answer, str) or not answer.strip():
         return None
 
-    return answer, row
+    return answer.strip(), selected_rows

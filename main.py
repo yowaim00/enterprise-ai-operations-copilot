@@ -35,9 +35,11 @@ class ChatAnswer(BaseModel):
     answer: str
     route: Route
     route_method: str
+    standalone_question: str | None = None
     sources: list[Citation]
     sql: str | None = None
     rows: list[dict[str, Any]] = Field(default_factory=list)
+    validation: dict[str, Any] = Field(default_factory=dict)
 
 
 class ChatResponse(ChatAnswer):
@@ -111,6 +113,7 @@ def chat(body: ChatRequest, user: CurrentUser) -> ChatResponse:
             result = chat_graph.invoke({
                 "question": question,
                 "previous_department": store.get(conversation_key),
+                "history": store.history(user.username, session_id),
             })
         except psycopg.Error as error:
             raise HTTPException(status_code=503, detail="The database is unavailable.") from error
@@ -119,6 +122,8 @@ def chat(body: ChatRequest, user: CurrentUser) -> ChatResponse:
             store.put(conversation_key, result["department"], SESSION_TTL)
         if body.session_id is None and answer.route == "policy" and answer.sources:
             store.put(answer_key, answer.model_dump_json(), CACHE_TTL)
+
+    store.append_turn(user.username, session_id, question, answer.answer)
 
     elapsed = time.monotonic() - started
     chat_latency.observe(elapsed)
@@ -134,6 +139,11 @@ def chat(body: ChatRequest, user: CurrentUser) -> ChatResponse:
         "trace_id": f"{context.trace_id:032x}" if context.is_valid else None,
     }))
     return ChatResponse(**answer.model_dump(), session_id=session_id, cached=cached)
+
+
+@app.get("/chat/{session_id}/history")
+def chat_history(session_id: UUID, user: CurrentUser):
+    return {"session_id": session_id, "messages": SessionStore().history(user.username, session_id)}
 
 
 @app.get("/admin/status")

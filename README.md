@@ -36,19 +36,6 @@ $env:API_URL = "http://127.0.0.1:8002"
 
 Open [the chat interface](http://127.0.0.1:8501). The local Windows model-enabled preview uses API port 8005. Sign in with the application account and initial password from `.env.demo`; bootstrap stores the password hash in PostgreSQL and preserves existing accounts. Ask questions, start a new conversation, and inspect the route and citations or validated SQL and actual rows under the answers.
 
-## Chat frontend
-
-Install the separate Streamlit environment and start the UI with the running API's URL:
-
-```powershell
-py -3.13 -m venv .venv-ui
-.\.venv-ui\Scripts\python.exe -m pip install -r requirements-ui.txt
-$env:API_URL = "http://127.0.0.1:8002"
-.\.venv-ui\Scripts\python.exe -m streamlit run streamlit_app.py --server.address 127.0.0.1 --server.port 8501
-```
-
-Open [the chat interface](http://127.0.0.1:8501). The local Windows model-enabled preview uses API port 8005. Sign in with the application account and initial password from `.env.demo`; bootstrap stores the password hash in PostgreSQL and preserves existing accounts. Ask questions, start a new conversation, and inspect the route and citations or validated SQL and actual rows under the answers.
-
 ## How the answer is built
 
 FastAPI verifies the bearer token and passes the question to LangGraph. The analytics branch runs a parameterized SQL count through a database account with SELECT access. The policy branch uses pgvector to rank section headings and returns quoted text with the original document, section, and PDF page where available. The general branch explains the supported questions.
@@ -68,6 +55,16 @@ docker compose --env-file .env.demo logs --tail=100 api
 ```
 
 `evaluate.py` checks the live services, routing, access control, Redis, and citation matches on the documented fixtures. `GET /metrics` exposes Prometheus counters and timings. With `TRACE_CONSOLE=1`, the API log associates the route and timing with an OpenTelemetry trace ID.
+
+### Model-enabled QA
+
+With the Windows model-enabled API on port 8005 and its PostgreSQL forward available, run the [40-case QA suite](QA_TEST_SUITE.txt) from PowerShell. The runner captures results for grading against the answer key.
+
+```powershell
+.\.venv\Scripts\python.exe .\qa_eval.py --url http://127.0.0.1:8005 --output .local-tools/qa_local_results.json
+```
+
+Round 4 recorded **36/40 strict passes (90%)**, four partials and zero failures, up from 22/40 strict passes (55%) at baseline. Routing and response checks each passed 40/40. Both write-refusal cases preserved the three employee records, and the five auth, RBAC and session checks passed. These results describe one run on synthetic fixtures. Broader accuracy and model repeatability remain open.
 
 ## Local Kubernetes
 
