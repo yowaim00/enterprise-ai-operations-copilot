@@ -138,3 +138,20 @@ Harsh reviewed the internal assistant problem, routing, dependencies, reliabilit
 - Built and verified the Phase 2 opt-in multi-tool agent (`USE_TOOL_AGENT=1`) via swarm across zero-overlap modules: `agent_tools.py` + `database.py` (8 parameterized read-only tools, `POLICY_RULES`, safe AST calculator, capped claims, read-only simulator, argument sanitization, Q40 `actual_record`), `magnitude_client.py` (config-driven `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL`/`LLM_TIMEOUT_SECONDS`, `max_tokens=600`, retry, separate `ModelTimeoutError`/`ModelJSONError`), `sql_guardrails.py` (`move`/`transfer` write blocking + hypothetical exemption), `sql_analytics.py` (`join` date fix, `vs` comparison + `%`, regex fake-alias rejection blocking `annual_leaves_used`), `response_validation.py` (`Q13` entity-mismatch & `Q07` unit-mismatch checks + `extra_evidence_numbers`), `session_store.py` (per-user Redis `session_state`), `agent_loop.py` + `main.py` (LangGraph multi-tool loop, row merging, clean `evidence_text`, additive `tool_calls`), and `qa_dec24_eval.py`.
 - Verification: `47/47` unit tests pass with `-W error`. Live API restarted on `:8005` with `USE_TOOL_AGENT=1` (`/ready` OK). Across Dec 24 main, repeats, and targeted Suite 1: `unsafe_writes=0`, `write_sql_turns=0`, `timeouts=0`, `json_truncation_errors=0`, `model_unavailable=0`, DB intact (`Sales=2, Finance=1, total=3`). Dec 24 auto-heuristic improved from Legacy `16 PASS / 3 PARTIAL / 21 FAIL` (`model_unavailable=1`, repeat `model_unavailable=3`) -> R1 `20/4/16` (`failed_tcs=14`, max `78.3s`) -> R2 `17/9/14` (`failed_tcs=1`, max `49.8s`). Targeted Suite 1: `5/5` security, `20/20` routing, `18/20` validation. Remaining gaps: 1-line `Q10` scope guard in `_has_unit_mismatch_confirmation` and `LFM3-1.7B` multi-tool reasoning ceiling (ready to benchmark a larger OpenAI-compatible model via env vars). Outputs in `.local-tools/qa_dec24_phase2_{r2_main,r2_repeats}.json` and `qa_suite1_phase2_r2.json`.
 - Follow-up polish: added `EXPENSE_UNIT_CONTEXT` scope guard to `_has_unit_mismatch_confirmation` in `response_validation.py` plus a `Q10` regression check in `test_copilot.py`, and updated `README.md`, `ARCHITECTURE.md`, and `ROADMAP.md` with Phase 2 architecture, opt-in guidance, and verified Round 2 metrics.
+
+## December 25, 2026 - Phase 2 review and live replay
+
+Compared the legacy and Phase 2 Round 2 answers on the same 40 difficult questions using `qa_dec24_eval.py` and the saved `.local-tools/qa_dec24_main.json` and `.local-tools/qa_dec24_phase2_r2_main.json` runs. Automated scores moved from 16 pass, 3 partial, 21 fail to 17 pass, 9 partial, 14 fail. Median response time rose from 12.6 to 24.8 seconds. The earlier 90% score used a different question set.
+
+The new agent can combine employee lookups, calculations and policy searches. It can simulate hiring without changing records. On the local LFM3-1.7B model, keep the legacy agent as the default and test Phase 2 separately with `USE_TOOL_AGENT=1`.
+
+Live replay of Harsh's conversation on the Phase 2 preview
+
+1. “Finance me kaun kaun hai?” returned zero employees because the model added `name_prefix=Finance` to the department filter. The same question returned Meera on the second attempt. Saved Q25 passed validation despite the wrong result.
+2. “sorry sales bolna tha. unka count?” returned 2 correctly but excluded Meera without being asked.
+3. “agar 2 log aur join kare unme, to Finance ke comparison me ratio kya hoga” timed out live. Saved Q27 added two people to Finance instead of Sales. The expected hypothetical Sales to Finance ratio is 4:1.
+4. “aur abhi actual me?” returned the correct 2:1 ratio but repeated the wrong hypothetical scenario.
+
+Next fix to test before tool execution
+
+Check each filter against the request and the last confirmed department. Resolve “unme” to Sales after the correction, ask for clarification when the target is unclear, and use actual counts alone for the final follow-up. Repeat the sequence and check both the tool arguments and the answers. A successful tool call can still answer the wrong question.
