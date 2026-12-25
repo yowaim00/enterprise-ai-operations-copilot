@@ -155,3 +155,6 @@ Live replay of Harsh's conversation on the Phase 2 preview
 Next fix to test before tool execution
 
 Check each filter against the request and the last confirmed department. Resolve “unme” to Sales after the correction, ask for clarification when the target is unclear, and use actual counts alone for the final follow-up. Repeat the sequence and check both the tool arguments and the answers. A successful tool call can still answer the wrong question.
+
+- Implemented `_validate_and_repair_tool_call()` in `agent_loop.py` right before tool execution: (1) strips spurious `name_prefix`/`name` filters mirroring a department without prefix intent (fixing Q25 while preserving Q24 `name_prefix="A"`), (2) strips unrequested `exclude_names`/`exclude_departments` when the question has no exclusion cue (fixing Q26 while preserving Q03), (3) resolves pronoun targets like `"unme"` on `simulate_headcount_change` to the single last confirmed department (Sales -> 4:1 on Q27) or asks for clarification when ambiguous, and (4) redirects actual-only follow-ups like `"aur abhi actual me?"` (Q28) to `get_headcount` instead of `simulate_headcount_change`.
+- Added `test_dec25_replay_filter_validation_and_followup_resolution` in `test_copilot.py`; all `48/48` tests pass with `-W error`. Live API replay pending because `8005` and Magnitude `10100` were stopped in this session.

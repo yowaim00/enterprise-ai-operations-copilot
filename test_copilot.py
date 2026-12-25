@@ -1019,3 +1019,128 @@ class Phase2ToolAgentTest(unittest.TestCase):
             bad = agent_loop.tool_agent_graph.invoke({"question": "travel limit?"})
         self.assertFalse(bad["validation"]["passed"])
         self.assertNotIn("{", bad["answer"])
+
+    def test_dec25_replay_filter_validation_and_followup_resolution(self):
+        # Q25: spurious name_prefix='Finance' matching department is stripped -> returns Meera
+        with (
+            patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees),
+            patch(
+                "agent_loop.request_agent_step",
+                side_effect=[
+                    {
+                        "action": "call_tool",
+                        "tool": "get_employees",
+                        "arguments": {"department": "Finance", "name_prefix": "Finance"},
+                    },
+                    {"action": "final", "answer": "Meera works in Finance."},
+                ],
+            ),
+        ):
+            q25 = agent_loop.tool_agent_graph.invoke({"question": "Finance me kaun kaun hai?"})
+        self.assertNotIn("name_prefix", q25["tool_calls"][0]["arguments"])
+        self.assertEqual([r["name"] for r in q25["rows"]], ["Meera"])
+        self.assertTrue(q25["validation"]["passed"], msg=q25)
+
+        # Q24: legitimate name_prefix='A' is preserved when user asks 'starting with A'
+        tool, args, clarify = agent_loop._validate_and_repair_tool_call(
+            "get_employees",
+            {"department": "Sales", "name_prefix": "A"},
+            "what fraction of them have names starting with A",
+            {"last_departments": ["Sales"]},
+        )
+        self.assertEqual(tool, "get_employees")
+        self.assertEqual(args["name_prefix"], "A")
+        self.assertIsNone(clarify)
+
+        # Q26: unrequested exclude_names=['Meera'] is stripped -> clean Sales count=2
+        dept_counts = [{"department": "Finance", "count": 1}, {"department": "Sales", "count": 2}]
+        with (
+            patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees),
+            patch("agent_tools.database.fetch_department_counts", return_value=dept_counts),
+            patch(
+                "agent_loop.request_agent_step",
+                side_effect=[
+                    {
+                        "action": "call_tool",
+                        "tool": "get_headcount",
+                        "arguments": {"departments": ["Sales"], "exclude_names": ["Meera"]},
+                    },
+                    {"action": "final", "answer": "Sales has 2 employees."},
+                ],
+            ),
+        ):
+            q26 = agent_loop.tool_agent_graph.invoke({
+                "question": "sorry sales bolna tha. unka count?",
+                "session_state": q25["updated_session_state"],
+            })
+        self.assertNotIn("exclude_names", q26["tool_calls"][0]["arguments"])
+        self.assertEqual(q26["updated_session_state"]["last_departments"], ["Sales"])
+        self.assertTrue(q26["validation"]["passed"], msg=q26)
+
+        # Q03: legitimate exclusion ('Leaving out Asha') is preserved
+        _, q03_args, q03_clarify = agent_loop._validate_and_repair_tool_call(
+            "get_headcount",
+            {"exclude_names": ["Asha"], "exclude_departments": ["Finance"]},
+            "Leaving out Asha and anyone in Finance, how many employees are left?",
+            {},
+        )
+        self.assertEqual(q03_args["exclude_names"], ["Asha"])
+        self.assertEqual(q03_args["exclude_departments"], ["Finance"])
+        self.assertIsNone(q03_clarify)
+
+        # Q27: 'unme' resolves to last confirmed dept (Sales) instead of Finance -> 4:1
+        with (
+            patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees),
+            patch("agent_tools.database.fetch_department_counts", return_value=dept_counts),
+            patch(
+                "agent_loop.request_agent_step",
+                side_effect=[
+                    {
+                        "action": "call_tool",
+                        "tool": "simulate_headcount_change",
+                        "arguments": {"add_to": "Finance", "add_count": 2},
+                    },
+                    {"action": "final", "answer": "Hypothetically Sales would be 4 and Finance 1 (ratio 4:1). Actual counts are Sales 2 and Finance 1 (ratio 2:1)."},
+                ],
+            ),
+        ):
+            q27 = agent_loop.tool_agent_graph.invoke({
+                "question": "agar 2 log aur join kare unme, to Finance ke comparison me ratio kya hoga",
+                "session_state": q26["updated_session_state"],
+            })
+        self.assertEqual(q27["tool_calls"][0]["arguments"]["add_to"], "Sales")
+        self.assertTrue(q27["validation"]["passed"], msg=q27)
+
+        # Q27 ambiguous when last_departments has 2 entries -> asks clarification instead of guessing
+        _, _, amb_clarify = agent_loop._validate_and_repair_tool_call(
+            "simulate_headcount_change",
+            {"add_to": "Finance", "add_count": 2},
+            "agar 2 log aur join kare unme, to Finance ke comparison me ratio kya hoga",
+            {"last_departments": ["Sales", "Finance"]},
+        )
+        self.assertIsNotNone(amb_clarify)
+        self.assertIn("Which department", amb_clarify)
+
+        # Q28: 'aur abhi actual me?' redirects simulate_headcount_change -> get_headcount (actual 2:1 only)
+        with (
+            patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees),
+            patch("agent_tools.database.fetch_department_counts", return_value=dept_counts),
+            patch(
+                "agent_loop.request_agent_step",
+                side_effect=[
+                    {
+                        "action": "call_tool",
+                        "tool": "simulate_headcount_change",
+                        "arguments": {"add_to": "Sales", "add_count": 2},
+                    },
+                    {"action": "final", "answer": "Actually Sales has 2 and Finance has 1 (ratio 2:1)."},
+                ],
+            ),
+        ):
+            q28 = agent_loop.tool_agent_graph.invoke({
+                "question": "aur abhi actual me?",
+                "session_state": q27["updated_session_state"],
+            })
+        self.assertEqual(q28["tool_calls"][0]["tool"], "get_headcount")
+        self.assertNotIn("4:1", q28["answer"])
+        self.assertTrue(q28["validation"]["passed"], msg=q28)

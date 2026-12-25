@@ -59,6 +59,119 @@ _TRIP_COUNT_RE = re.compile(
     re.IGNORECASE,
 )
 _NUMBER_TOKEN_RE = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?")
+_PREFIX_INTENT_RE = re.compile(
+    r"\b(?:start(?:s|ing)?\s+with|begin(?:s|ning)?\s+with|prefix|shuru|first\s+letter|initial)\b",
+    re.IGNORECASE,
+)
+_EXCLUSION_INTENT_RE = re.compile(
+    r"\b(?:leav(?:e|ing)\s+out|left\s+out|except|exclud(?:e|ing)|other\s+than|without|"
+    r"not\s+in|do(?:es)?\s+not\s+belong|don['’]?t\s+belong|doesn['’]?t\s+belong|"
+    r"chh?od(?:kar|ke)?|chh?or(?:kar|ke)?|alawa|bina|nahi|nahin)\b",
+    re.IGNORECASE,
+)
+_GROUP_PRONOUN_RE = re.compile(
+    r"\b(?:unme|unmein|unke|unka|unpe|usme|usmein|them|there|"
+    r"that\s+department|same\s+department|those\s+people)\b",
+    re.IGNORECASE,
+)
+_COMPARISON_CLAUSE_RE = re.compile(
+    r"\b(?:compar(?:e|ed|ing|ison)|versus|vs\.?|against)\b",
+    re.IGNORECASE,
+)
+_ACTUAL_ONLY_RE = re.compile(
+    r"\b(?:abhi|actual(?:ly)?|current(?:ly)?|right\s+now|as\s+of\s+now)\b",
+    re.IGNORECASE,
+)
+_KNOWN_DEPT_NAMES = frozenset({"sales", "finance", "hr", "it", "engineering", "marketing", "legal", "ops", "operations"})
+
+
+def _validate_and_repair_tool_call(
+    tool_name: str,
+    arguments: dict[str, Any],
+    question: str,
+    session_state: dict[str, Any],
+) -> tuple[str, dict[str, Any], str | None]:
+    """Validate/repair common LLM filter & pronoun-resolution errors before tool execution.
+
+    Returns ``(tool_name, sanitized_arguments, clarification_message_or_none)``.
+    """
+    args = dict(arguments)
+    last_depts = [
+        d.strip()
+        for d in (session_state.get("last_departments") or [])
+        if isinstance(d, str) and d.strip()
+    ]
+
+    # 1. Strip spurious `name_prefix` / `name` filters that mirror a department (e.g. Q25).
+    if tool_name == "get_employees":
+        dept = args.get("department")
+        dept_low = dept.strip().lower() if isinstance(dept, str) and dept.strip() else ""
+        prefix = args.get("name_prefix")
+        if isinstance(prefix, str) and prefix.strip():
+            prefix_low = prefix.strip().lower()
+            has_prefix_intent = bool(_PREFIX_INTENT_RE.search(question))
+            if (dept_low and prefix_low == dept_low) or (
+                not has_prefix_intent and (prefix_low in _KNOWN_DEPT_NAMES or len(prefix_low) > 2)
+            ):
+                args.pop("name_prefix", None)
+        name_val = args.get("name")
+        if isinstance(name_val, str) and name_val.strip() and dept_low:
+            if name_val.strip().lower() == dept_low:
+                args.pop("name", None)
+
+    # 2. Strip unrequested exclusions (e.g. Q26 excluding Meera when user only switched dept).
+    if tool_name in {"get_employees", "get_headcount"} and not _EXCLUSION_INTENT_RE.search(question):
+        args.pop("exclude_names", None)
+        args.pop("exclude_departments", None)
+
+    # 3. Actual-only follow-ups (e.g. Q28 "aur abhi actual me?") must query real headcount, not simulate.
+    if (
+        tool_name == "simulate_headcount_change"
+        and _ACTUAL_ONLY_RE.search(question)
+        and not is_hypothetical_question(question)
+    ):
+        target_depts: list[str] = []
+        for candidate in (args.get("add_to"), args.get("move_from"), args.get("move_to"), *last_depts):
+            if isinstance(candidate, str) and candidate.strip():
+                clean = candidate.strip()
+                if all(existing.lower() != clean.lower() for existing in target_depts):
+                    target_depts.append(clean)
+        new_args: dict[str, Any] = {"departments": target_depts} if target_depts else {}
+        return "get_headcount", new_args, None
+
+    # 4. Resolve pronoun targets on hypothetical additions (e.g. Q27 "agar 2 log aur join kare unme...").
+    if (
+        tool_name == "simulate_headcount_change"
+        and args.get("add_to")
+        and args.get("add_count", 0)
+        and not args.get("move_from")
+        and _GROUP_PRONOUN_RE.search(question)
+    ):
+        add_to = str(args["add_to"]).strip()
+        q_low = question.lower()
+        comp_clause = bool(_COMPARISON_CLAUSE_RE.search(question))
+        add_to_mentioned = bool(re.search(rf"(?<!\w){re.escape(add_to.lower())}(?!\w)", q_low))
+        if comp_clause and add_to_mentioned:
+            # e.g. "2 log aur join kare unme, to Finance ke comparison me ratio kya hoga"
+            if len(last_depts) == 1 and last_depts[0].lower() != add_to.lower():
+                args["add_to"] = last_depts[0]
+            elif len(last_depts) != 1:
+                return (
+                    tool_name,
+                    args,
+                    "Which department should the hypothetical hires be added to? Please clarify (for example, Sales or Finance).",
+                )
+        elif not add_to_mentioned:
+            if len(last_depts) == 1:
+                args["add_to"] = last_depts[0]
+            elif len(last_depts) > 1:
+                return (
+                    tool_name,
+                    args,
+                    "Which department do you mean? Please clarify (for example, Sales or Finance).",
+                )
+
+    return tool_name, args, None
 
 
 class AgentState(TypedDict, total=False):
@@ -480,7 +593,19 @@ def agent_step_node(state: AgentState) -> AgentState:
                 "error_kind": "json",
             }
         tool_name = tool_name.strip()
-        arguments = raw_args if isinstance(raw_args, dict) else {}
+        raw_dict = raw_args if isinstance(raw_args, dict) else {}
+        session_state = _compact_session_state(state)
+        tool_name, arguments, clarification = _validate_and_repair_tool_call(
+            tool_name, raw_dict, state["question"], session_state
+        )
+        if clarification is not None:
+            return {
+                "steps": next_steps,
+                "pending_action": None,
+                "final_answer": clarification,
+                "route_method": "tool_agent",
+                "error_kind": None,
+            }
         sig = _tool_signature(tool_name, arguments)
         if sig in executed:
             return {
