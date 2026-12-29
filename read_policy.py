@@ -16,11 +16,16 @@ class PolicySection:
 
 
 def read_sections(path: Path) -> list[PolicySection]:
-    if path.suffix.lower() == ".pdf":
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
         return read_pdf_pages(path)
+    text = path.read_text(encoding="utf-8")
+    if suffix == ".txt":
+        cleaned = text.strip()
+        return [PolicySection(path.name, path.stem, cleaned)] if cleaned else []
 
     sections = []
-    for part in path.read_text(encoding="utf-8").splitlines():
+    for part in text.splitlines():
         if part.startswith("## "):
             sections.append((part[3:].strip(), []))
         elif sections:

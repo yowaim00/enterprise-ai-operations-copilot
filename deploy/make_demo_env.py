@@ -6,6 +6,7 @@ ENV_FILE = Path(__file__).resolve().parents[1] / ".env.demo"
 DEMO_KEYS = (
     "POSTGRES_PASSWORD",
     "APP_DB_PASSWORD",
+    "DOCS_DB_PASSWORD",
     "JWT_SECRET",
     "ANALYST_PASSWORD",
     "ADMIN_PASSWORD",

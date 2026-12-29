@@ -8,11 +8,13 @@ from decimal import Decimal, InvalidOperation
 import inspect
 import json
 import math
+import re
 from typing import Any
 
 import psycopg
 
 import database
+from db_pool import get_connection
 import policy_store
 import sql_analytics
 
@@ -195,6 +197,14 @@ def _ratio_string(left: int, right: int) -> str:
         return f"{left}:{right}"
     divisor = math.gcd(left, right)
     return f"{left // divisor}:{right // divisor}"
+
+
+def format_headcount_ratio(counts: dict[str, int], departments: list[str]) -> str:
+    """Keep the requested department order even if the larger team changes."""
+    first, second = departments
+    left, right = counts[first], counts[second]
+    ratio = _ratio_string(left, right)
+    return f"{first} {left}, {second} {right}. {first}:{second} ratio {ratio}."
 
 
 def _compare_two_departments(counts: dict[str, int]) -> dict[str, Any]:
@@ -780,31 +790,7 @@ def simulate_headcount_change(
     )
 
 
-def _fetch_policy_rows(query: str, connection: Any, top_k: int) -> list[tuple[Any, ...]]:
-    if top_k <= 2:
-        return list(policy_store.retrieve_semantic_sections(query, connection))[:top_k]
-
-    from embeddings import embed_query
-
-    try:
-        vector = embed_query(query)
-        rows = connection.execute(
-            """
-            SELECT document, section, body, page,
-            semantic_embedding <=> %s::vector AS distance
-            FROM public.policy_sections
-            WHERE semantic_embedding IS NOT NULL
-            ORDER BY distance
-            LIMIT %s
-            """,
-            (str(vector), top_k),
-        ).fetchall()
-        return list(rows)
-    except (psycopg.Error, AttributeError, ImportError, OSError, RuntimeError, ValueError):
-        return list(policy_store.retrieve_semantic_sections(query, connection))
-
-
-def search_policy(query: str, top_k: int = 2) -> dict[str, Any]:
+def search_policy(query: str, top_k: int = 2, rule_id: str | None = None) -> dict[str, Any]:
     """Retrieve semantic policy excerpts with strict per-section structured rule metadata."""
     cleaned_query = _normalize_optional_str(query, "query")
     if not cleaned_query:
@@ -812,10 +798,20 @@ def search_policy(query: str, top_k: int = 2) -> dict[str, Any]:
     limit = _normalize_non_negative_int(top_k, "top_k")
     if limit < 1 or limit > MAX_POLICY_TOP_K:
         raise ValueError(f"'top_k' must be between 1 and {MAX_POLICY_TOP_K}.")
+    if rule_id is not None and rule_id not in POLICY_RULES:
+        raise ValueError("Unsupported policy rule.")
 
     try:
-        with psycopg.connect(connect_timeout=5) as connection:
-            rows = _fetch_policy_rows(cleaned_query, connection, limit)
+        with get_connection(connect_timeout=5) as connection:
+            if rule_id is None:
+                rows = policy_store.retrieve_semantic_sections(cleaned_query, connection, top_k=limit)
+            else:
+                rule = POLICY_RULES[rule_id]
+                rows = connection.execute(
+                    "SELECT document, section, body, page FROM public.policy_sections "
+                    "WHERE document = %s AND section = %s AND page = %s",
+                    (rule["document"], rule["section"], rule.get("page", 0)),
+                ).fetchall()
     except psycopg.Error:
         return _tool_result(
             ok=False,
@@ -859,14 +855,14 @@ def search_policy(query: str, top_k: int = 2) -> dict[str, Any]:
 
         rule_match = _RULES_BY_SECTION_KEY.get((str(document).casefold(), str(section).casefold()))
         if rule_match is not None:
-            rule_id, rule_data = rule_match
+            matched_id, rule_data = rule_match
             rule_copy = dict(rule_data)
-            entry["rule_id"] = rule_id
-            attached_rules[rule_id] = rule_copy
+            entry["rule_id"] = matched_id
+            attached_rules[matched_id] = rule_copy
             if rule_copy.get("not_specified"):
-                not_specified_map[rule_id] = list(rule_copy["not_specified"])
+                not_specified_map[matched_id] = list(rule_copy["not_specified"])
             if "annual_cap" in rule_copy and rule_copy["annual_cap"] is None:
-                not_specified_map.setdefault(rule_id, []).append("annual_cap")
+                not_specified_map.setdefault(matched_id, []).append("annual_cap")
 
         sections.append(entry)
 
@@ -892,6 +888,23 @@ def search_policy(query: str, top_k: int = 2) -> dict[str, Any]:
         rows=[],
         evidence_text="\n\n".join(evidence_blocks),
     )
+
+
+def reimbursement_limit(policy: dict[str, Any], rule_id: str) -> int | float | None:
+    """Read the cap from the cited text, even if the policy has changed."""
+    if not policy.get("ok") or not policy.get("sources"):
+        return None
+    period = POLICY_RULES[rule_id]["unit"].replace("_", " ")
+    for section in policy["data"].get("sections", []):
+        if section.get("rule_id") != rule_id:
+            continue
+        match = re.search(
+            rf"\bup to\s*\$(\d+(?:\.\d{{1,2}})?)\s+{period}\b",
+            section.get("body", ""), re.I,
+        )
+        if match:
+            return _decimal_to_num(Decimal(match.group(1)))
+    return None
 
 
 _BIN_OPS: dict[type[ast.operator], Callable[[float, float], float]] = {

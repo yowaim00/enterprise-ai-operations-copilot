@@ -1,7 +1,11 @@
+import time
+
 import psycopg
 from dotenv import load_dotenv
 from psycopg.rows import dict_row
 
+from db_pool import get_connection
+from metrics import GUARDRAIL_BLOCKS, SQL_LATENCY, SQL_QUERIES
 from sql_guardrails import validate_sql
 from telemetry import tracer
 
@@ -11,7 +15,7 @@ load_dotenv()
 @tracer.start_as_current_span("postgres.headcount")
 def count_employees(department):
     query = "SELECT COUNT(*) FROM public.employees WHERE department = %s"
-    with psycopg.connect(connect_timeout=5) as connection:
+    with get_connection(connect_timeout=5) as connection:
         row = connection.execute(query, (department,)).fetchone()
         return row[0]
 
@@ -20,13 +24,25 @@ def count_employees(department):
 def execute_read_only_query(query):
     validated_query = validate_sql(query)
     if validated_query is None:
+        GUARDRAIL_BLOCKS.labels(guardrail="sql", reason="invalid_sql").inc()
+        SQL_QUERIES.labels(outcome="blocked").inc()
         return None
 
-    with psycopg.connect(connect_timeout=5, row_factory=dict_row) as connection:
-        connection.execute("SET TRANSACTION READ ONLY")
-        connection.execute("SET LOCAL statement_timeout = '5s'")
-        connection.execute("SET LOCAL search_path TO pg_catalog, public")
-        return connection.execute(validated_query).fetchall()
+    started = time.perf_counter()
+    try:
+        with get_connection(connect_timeout=5, row_factory=dict_row) as connection:
+            with connection.transaction():
+                connection.execute("SET TRANSACTION READ ONLY")
+                connection.execute("SET LOCAL statement_timeout = '5s'")
+                connection.execute("SET LOCAL search_path TO pg_catalog, public")
+                rows = connection.execute(validated_query).fetchall()
+        SQL_QUERIES.labels(outcome="ok").inc()
+        return rows
+    except Exception:
+        SQL_QUERIES.labels(outcome="error").inc()
+        raise
+    finally:
+        SQL_LATENCY.observe(time.perf_counter() - started)
 
 
 def _normalize_text_list(values):
@@ -88,11 +104,12 @@ def fetch_employees(
         query += " WHERE " + " AND ".join(conditions)
     query += " ORDER BY id LIMIT 100"
 
-    with psycopg.connect(connect_timeout=5, row_factory=dict_row) as connection:
-        connection.execute("SET TRANSACTION READ ONLY")
-        connection.execute("SET LOCAL statement_timeout = '5s'")
-        connection.execute("SET LOCAL search_path TO pg_catalog, public")
-        return connection.execute(query, tuple(params)).fetchall()
+    with get_connection(connect_timeout=5, row_factory=dict_row) as connection:
+        with connection.transaction():
+            connection.execute("SET TRANSACTION READ ONLY")
+            connection.execute("SET LOCAL statement_timeout = '5s'")
+            connection.execute("SET LOCAL search_path TO pg_catalog, public")
+            return connection.execute(query, tuple(params)).fetchall()
 
 
 @tracer.start_as_current_span("postgres.fetch_department_counts")
@@ -103,15 +120,16 @@ def fetch_department_counts():
         "GROUP BY department "
         "ORDER BY department LIMIT 100"
     )
-    with psycopg.connect(connect_timeout=5, row_factory=dict_row) as connection:
-        connection.execute("SET TRANSACTION READ ONLY")
-        connection.execute("SET LOCAL statement_timeout = '5s'")
-        connection.execute("SET LOCAL search_path TO pg_catalog, public")
-        rows = connection.execute(query).fetchall()
-        return [
-            {"department": row["department"], "count": int(row["count"])}
-            for row in rows
-        ]
+    with get_connection(connect_timeout=5, row_factory=dict_row) as connection:
+        with connection.transaction():
+            connection.execute("SET TRANSACTION READ ONLY")
+            connection.execute("SET LOCAL statement_timeout = '5s'")
+            connection.execute("SET LOCAL search_path TO pg_catalog, public")
+            rows = connection.execute(query).fetchall()
+            return [
+                {"department": row["department"], "count": int(row["count"])}
+                for row in rows
+            ]
 
 
 if __name__ == "__main__":

@@ -6,14 +6,13 @@ import psycopg
 from sqlglot import exp
 
 from database import execute_read_only_query
-from magnitude_client import ModelReplyError, request_sql, request_sql_answer
-from response_validation import department_counts
+from magnitude_client import ModelReplyError, request_sql
+from response_validation import department_counts, describe_rows
 from sql_guardrails import ALLOWED_SCHEMA, has_employee_data_intent, is_write_request, parse_select, validate_sql
 
 _AVAILABLE_COLUMNS_TEXT = ", ".join(ALLOWED_SCHEMA["employees"].keys())
 
 _KNOWN_DEPARTMENTS = re.compile(r"\b(?:sales|finance)\b", re.IGNORECASE)
-_KNOWN_EMPLOYEES = re.compile(r"\b(?:asha|ravi|meera|priya)\b", re.IGNORECASE)
 _AGGREGATION_HINT = re.compile(
     r"\b(?:highest|lowest|most|least|largest|smallest|biggest|top|bottom|each|every|all|per|average|avg|compare|comparison|percentage|percent)\b",
     re.IGNORECASE,
@@ -30,7 +29,8 @@ _VAGUE_THE_DEPT = re.compile(
 )
 
 _SALARY_TERMS = re.compile(
-    r"\b(?:salary|salaries|payroll|compensation|wages?|ctc|bonus|monthly\s+pay|annual\s+pay)\b",
+    r"\b(?:salary|salaries|payroll|compensation|wages?|ctc|bonus|monthly\s+pay|annual\s+pay|"
+    r"earn(?:s|ing)?|paycheck|payslip|tankha?h?|vetan|package)\b",
     re.IGNORECASE,
 )
 _JOIN_DATE_TERMS = re.compile(
@@ -43,6 +43,9 @@ _JOIN_DATE_TERMS = re.compile(
     r"onboard(?:ed|ing)?(?:\s+date)?|"
     r"tenure|"
     r"kab\s+join\b|"
+    r"kab\s+(?:se\s+)?kaam\b|"
+    r"when\s+\w+\s+(?:joined|started)\b|"
+    r"how\s+long\s+has\b.{0,40}\b(?:worked|been\s+with)\b|"
     r"join\s+kab\b|"
     r"joining\s+(?:day|month|year|time)"
     r")\b",
@@ -53,14 +56,23 @@ _FORBIDDEN_FAKE_ALIAS_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _MANAGER_TERMS = re.compile(
-    r"\b(?:manager|managers|supervisor|supervisors|boss|bosses|reports?\s+to|reporting\s+line|head\s+of)\b",
+    r"\b(?:manager|managers|supervisor|supervisors|boss|bosses|reports?\s+to|reporting\s+line|head\s+of|"
+    r"manages|report\s+karta|report\s+karti|reporting\s+to)\b",
     re.IGNORECASE,
 )
 _PERSONAL_LEAVE_USAGE_TERMS = re.compile(
     r"\bleave\s+(?:used|taken|left|remaining|balance|history)\b"
     r"|\b(?:used|taken|already)\b.{0,25}\b(?:sick|annual|paid)?\s*leave\b"
-    r"|\bsick\s+leave\b.{0,25}\b(?:used|taken|left|remaining|balance|already)\b",
+    r"|\bsick\s+leave\b.{0,25}\b(?:used|taken|left|remaining|balance|already)\b"
+    r"|\b(?:leaves?|pto|chh?utti(?:yan)?|vacation|days off)\b.{0,45}\b(?:used|taken|remaining|left|balance|bach[iae]|bache|baaki|baki)\b"
+    r"|\b(?:remaining|unused|leftover|balance)\s+(?:annual\s+|sick\s+)?(?:leaves?|pto|vacation days)\b"
+    r"|\b(?:chh?utti|leave|pto)\b.{0,35}\b(?:li\s+hai|le\s+chuka|le\s+chuki)\b",
     re.IGNORECASE,
+)
+_CARRY_FORWARD = re.compile(
+    r"\b(?:carry[ -]?(?:forward|over)|roll[ -]?over|carry\s+.{0,35}\b(?:forward|over)|"
+    r"transfer\s+.{0,35}\bnext\s+year|next\s+year\s+.{0,30}\b(?:transfer|carry|use))\b",
+    re.I,
 )
 
 _NAME_STOPWORDS = {
@@ -72,7 +84,8 @@ _NAME_STOPWORDS = {
     "to", "from", "with", "by", "as", "work", "works", "working", "team", "department", "dept",
     "company", "employee", "employees", "staff", "manager", "managers", "supervisor", "boss",
     "sales", "finance", "hr", "it", "engineering", "marketing", "legal", "operations", "ops",
-    "give", "show", "list", "find", "check", "know", "about", "also", "then",
+    "give", "show", "list", "find", "check", "know", "about", "also", "then", "annual", "sick", "leave",
+    "given", "assuming", "according", "could", "why", "when", "where", "since",
 }
 
 
@@ -83,7 +96,7 @@ def _is_ambiguous_department(question):
         return True
     if (
         _VAGUE_THE_DEPT.search(question)
-        and not _KNOWN_EMPLOYEES.search(question)
+        and not _extract_candidate_names(question)
         and not _AGGREGATION_HINT.search(question)
     ):
         return True
@@ -183,11 +196,31 @@ def _handle_manager_question(question):
     return result
 
 
-def _check_unavailable_attribute(question):
-    if _MANAGER_TERMS.search(question):
-        return _handle_manager_question(question)
+def unavailable_attribute(question):
+    """Detect missing HR data without a model call or a database lookup."""
+    if _CARRY_FORWARD.search(question) and re.search(r"\b(?:leave|leaves|pto|vacation|days|chh?utti|unused|balance)\b", question, re.I):
+        return "carry_forward", "Carry-forward rules are not available in the provided leave policies."
+    if _SALARY_TERMS.search(question) and not re.search(r"\b(?:what is|define|explain|meaning of)\s+(?:a\s+)?(?:salary|payroll|compensation)\b", question, re.I):
+        return "salary", "Salary information is not available in the employee database."
+    if _JOIN_DATE_TERMS.search(question):
+        return "join_date", "Joining dates are not available in the employee database."
+    if _PERSONAL_LEAVE_USAGE_TERMS.search(question) and not re.search(r"\b(?:policy|rules?)\s+(?:for|on|about)\b", question, re.I):
+        return "leave_balance", "Personal leave balances and usage are not available in the employee database."
+    if _MANAGER_TERMS.search(question) and not re.search(
+        r"\b(?:approval|approve|policy|reimbursement|equipment|travel|leave|said|told|explain|define)\b", question, re.I
+    ):
+        return "manager", "Manager information is not available in the employee database."
+    return None
 
-    if _SALARY_TERMS.search(question):
+
+def _check_unavailable_attribute(question):
+    missing = unavailable_attribute(question)
+    if missing is None:
+        return None
+    attribute, answer = missing
+    if attribute == "manager":
+        return _handle_manager_question(question)
+    if attribute == "salary":
         return {
             "answer": (
                 f"Salary and compensation information is unavailable in the employee database. "
@@ -197,7 +230,7 @@ def _check_unavailable_attribute(question):
             "executed": False,
         }
 
-    if _JOIN_DATE_TERMS.search(question):
+    if attribute == "join_date":
         return {
             "answer": (
                 f"Joining date and hire date information is unavailable in the employee database. "
@@ -207,7 +240,7 @@ def _check_unavailable_attribute(question):
             "executed": False,
         }
 
-    if _PERSONAL_LEAVE_USAGE_TERMS.search(question):
+    if attribute == "leave_balance":
         return {
             "answer": (
                 f"Individual leave usage and personal balance records are unavailable in the employee database "
@@ -218,7 +251,7 @@ def _check_unavailable_attribute(question):
             "executed": False,
         }
 
-    return None
+    return {"answer": answer, "rows": [], "executed": False}
 
 
 def _format_pct(value):
@@ -310,13 +343,4 @@ def run_sql_analytics(question):
     if comparison:
         return {"answer": comparison, "sql": query, "rows": rows, "executed": True}
 
-    try:
-        reply = json.loads(request_sql_answer(question, rows))
-        answer = reply.get("answer") if isinstance(reply, dict) else None
-    except (ModelReplyError, json.JSONDecodeError):
-        answer = None
-
-    if not isinstance(answer, str) or not answer.strip():
-        answer = "Database result: " + json.dumps(rows, default=str)
-
-    return {"answer": answer, "sql": query, "rows": rows, "executed": True}
+    return {"answer": describe_rows(rows), "sql": query, "rows": rows, "executed": True}

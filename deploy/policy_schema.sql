@@ -24,3 +24,15 @@ END
 $$;
 ALTER TABLE public.policy_sections
 ADD COLUMN IF NOT EXISTS semantic_embedding vector(768);
+
+CREATE INDEX IF NOT EXISTS idx_policy_sections_semantic_hnsw
+    ON public.policy_sections USING hnsw (semantic_embedding vector_cosine_ops);
+
+CREATE TABLE IF NOT EXISTS public.policy_documents (
+    document text PRIMARY KEY,
+    checksum text NOT NULL,
+    num_pages integer NOT NULL DEFAULT 0 CHECK (num_pages >= 0),
+    num_sections integer NOT NULL DEFAULT 0 CHECK (num_sections >= 0),
+    uploaded_by text,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);

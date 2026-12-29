@@ -158,3 +158,42 @@ Check each filter against the request and the last confirmed department. Resolve
 
 - Implemented `_validate_and_repair_tool_call()` in `agent_loop.py` right before tool execution: (1) strips spurious `name_prefix`/`name` filters mirroring a department without prefix intent (fixing Q25 while preserving Q24 `name_prefix="A"`), (2) strips unrequested `exclude_names`/`exclude_departments` when the question has no exclusion cue (fixing Q26 while preserving Q03), (3) resolves pronoun targets like `"unme"` on `simulate_headcount_change` to the single last confirmed department (Sales -> 4:1 on Q27) or asks for clarification when ambiguous, and (4) redirects actual-only follow-ups like `"aur abhi actual me?"` (Q28) to `get_headcount` instead of `simulate_headcount_change`.
 - Added `test_dec25_replay_filter_validation_and_followup_resolution` in `test_copilot.py`; all `48/48` tests pass with `-W error`. Live API replay pending because `8005` and Magnitude `10100` were stopped in this session.
+
+## December 28, 2026 - Live verification of 04a5026
+
+- Started the local Phase 2 API, PostgreSQL and Redis forwards and Magnitude. The first replay failed before tool execution because Magnitude reported insufficient GPU memory. A temporary 16K context also failed. Restored Automatic (256K) and retried once memory became available. The same LFM3-1.7B model loaded successfully.
+- Replayed the five messages in a fresh session, including Q25 twice. Both Finance lookups returned Meera without a department-as-name-prefix filter. Q26 returned Sales 2 with no exclusions. Q27 simulated adding two to Sales for a Sales-to-Finance ratio of 4:1. Q28 used only get_headcount and returned the actual 2:1. The database snapshot was unchanged.
+- All five turns passed automated grading and validation. Manual review found awkward phrasing and leaked field names such as share_of_total_pct. The second Q25 added a Meera name filter and Q27 supplied employee_name=Meera without a request. These extra arguments did not change this result. Latencies ranged from 16.5 to 50.6 seconds.
+- Saved the failed startup attempt in `.local-tools/dec28-replay.json` and the successful run in `.local-tools/dec28-live.json`. This targeted replay does not replace a full 40-case evaluation.
+
+## December 28, 2026 - Actual headcount follow-up
+
+- Harsh's screenshots showed a correct hypothetical ratio and a raw JSON fallback on the actual follow-up. The validator rejected the model's wording, but the original generated text was unavailable. The SQL rows showed Sales 2 and Finance 1.
+- For two-department ratio simulations, Python now formats the counts in the requested order. A short current-headcount follow-up uses the last simulated pair, fetches fresh counts and formats the ratio directly. The agent drops unrequested name and exclusion filters for generic hiring scenarios.
+- All 49 unit tests passed. A fresh live session returned Sales 2, then hypothetical 4:1 and current 2:1, followed by current 2:1 alone in 56 ms. All three responses passed validation without warnings. The database snapshot matched before and after. The live trace is in `.local-tools/ratio-final-live.json`.
+
+## December 28, 2026 - English chat responses
+
+- Harsh requested English responses in the copilot. Updated the answer prompts and added an English tool-summary fallback for Devanagari output. Direct department roster questions now use the requested department even after a comparison.
+- All 50 automated tests passed. In the live replay, four Hinglish questions received English answers. Sales returned Asha and Ravi, the Finance hiring scenario returned 2:1, the actual ratio was 1:2, and Finance returned only Meera. The simulation needed a retry after the model supplied an unsupported argument. The database snapshot matched before and after. See `.local-tools/english-verified.json`.
+
+## December 28, 2026 - Travel reimbursement verification
+
+- Harsh reported a zero cap and an empty policy search. All four policy documents' sections were present but their semantic embeddings were missing. Rebuilt the missing embeddings using index_semantic_embeddings and verified 4/4 indexed sections.
+- For explicit lists of dollar expenses across work trips, the agent now fetches the exact Travel Reimbursement section and reads the per-trip cap from its text before calculating. If the cap cannot be verified, the agent skips the calculation. The answer includes the calculation, receipts requirement and citation.
+- All 51 automated tests passed. The user's question and Q06 both returned $390 with expense_policy.pdf, Travel Reimbursement, page 1. A separate $45.50 and $175.25 example returned $195.50. All three live checks passed validation. Saved the results in `.local-tools/travel-claims-live.json`.
+
+## December 28, 2026 - Equipment reimbursement
+
+- Harsh's test returned unrelated policy excerpts and omitted the calculation. The agent now uses the exact equipment section for itemized equipment claims and reads the annual cap from the cited text. A stated total such as "the full $140" is excluded from the purchases.
+- All 52 tests passed. The English and Hinglish live checks returned $100 maximum on $140 spent, $40 above the cap, and the manager approval requirement, citing only Equipment Reimbursement on page 2. A $65 claim stayed below the limit. The travel regression still returned $390 with page 1. All four live responses passed validation. Results are in `.local-tools/expense-verified.json`.
+
+## December 29, 2026 - Tool-agent answer quality
+
+Reproduced five answer-quality bugs with scripted model responses and fake database rows. The new tests covered missing salary information, extra numbers in a roster, unverified company claims, incorrect names and counts, and distant policy matches. Two old assertions expected serialized rows. Replaced those assertions with checks for readable text while preserving their failed-validation checks.
+
+Employee and headcount answers now use Python and tool results. The agent checks missing HR fields before calling the model. Mixed questions can include verified general policy text or employee records. The agent checks unsupported claims, asks for clarification when a request lacks a department or benefit category, and keeps the order of two departments across follow-ups. Compose forwards the model flags and the semantic indexing option.
+
+Measured the four indexed policy sections with Nomic embeddings. The default cosine distance cutoff is 0.40. Target distances across 16 relevant questions were 0.1299 to 0.3724 after normalization. Three of 18 unrelated questions passed the distance cutoff alone. Topic checks excluded those three. All 16 intended sections appeared in the first two results, and all 18 unrelated queries returned no sections. See .local-tools/answer-quality-filtered.json for the measurements.
+
+Ran python -W error -m unittest discover -v after each step. The final run passed all 70 tests. Verified Compose flag expansion using docker compose config. Ran QA_TEST_SUITE.txt against the local Magnitude LFM3 1.7B model with USE_TOOL_AGENT=1. The final manual review gave 37 passes, 3 partials and 0 failures. T02 omitted memory, T03 answered in English and omitted memory, and T10 added unsupported exceptions to a correct calculation. All 40 routes and validation checks passed, as did all five access and isolation checks. The database snapshot matched before and after. The final run is in .local-tools/quality-suite-recheck.json and the case review is in .local-tools/quality-suite-review.md.

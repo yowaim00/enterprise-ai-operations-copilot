@@ -1,7 +1,10 @@
 import json
 import os
+import time
 
 import httpx2
+
+from metrics import LLM_LATENCY, LLM_REQUESTS
 
 CHAT_URL = "http://127.0.0.1:10100/inference/v1/chat/completions"
 MODEL_ID = "hf:LiquidAI/LFM3-1.7B-GGUF/LFM3-1.7B-QAD-Q4_0.gguf"
@@ -104,34 +107,42 @@ def _post_chat_completion(
     if reasoning_effort and reasoning_effort.lower() != "omit":
         payload["reasoning_effort"] = reasoning_effort
 
+    started = time.perf_counter()
+    status_label = "error"
     try:
-        response = httpx2.post(
-            _llm_chat_url(),
-            json=payload,
-            headers=_llm_headers(),
-            timeout=_llm_timeout(),
-        )
-        response.raise_for_status()
-    except httpx2.TimeoutException:
-        raise ModelTimeoutError("The language model request timed out.") from None
-    except httpx2.HTTPStatusError as error:
-        status = getattr(getattr(error, "response", None), "status_code", None)
-        detail = f" (HTTP {status})" if isinstance(status, int) else ""
-        raise ModelReplyError(f"The language model request failed{detail}.") from None
-    except httpx2.HTTPError:
-        raise ModelReplyError("The language model did not return a usable reply.") from None
+        try:
+            response = httpx2.post(
+                _llm_chat_url(),
+                json=payload,
+                headers=_llm_headers(),
+                timeout=_llm_timeout(),
+            )
+            response.raise_for_status()
+        except httpx2.TimeoutException:
+            status_label = "timeout"
+            raise ModelTimeoutError("The language model request timed out.") from None
+        except httpx2.HTTPStatusError as error:
+            status = getattr(getattr(error, "response", None), "status_code", None)
+            detail = f" (HTTP {status})" if isinstance(status, int) else ""
+            raise ModelReplyError(f"The language model request failed{detail}.") from None
+        except httpx2.HTTPError:
+            raise ModelReplyError("The language model did not return a usable reply.") from None
 
-    try:
-        body = response.json()
-        choice = body["choices"][0]
-        finish_reason = choice.get("finish_reason")
-        reply = choice["message"]["content"]
-    except (ValueError, KeyError, IndexError, TypeError):
-        raise ModelJSONError("The language model returned an invalid response payload.") from None
+        try:
+            body = response.json()
+            choice = body["choices"][0]
+            finish_reason = choice.get("finish_reason")
+            reply = choice["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise ModelJSONError("The language model returned an invalid response payload.") from None
 
-    if not isinstance(reply, str):
-        raise ModelJSONError("The language model did not return a text reply.")
-    return reply, finish_reason if isinstance(finish_reason, str) else None
+        if not isinstance(reply, str):
+            raise ModelJSONError("The language model did not return a text reply.")
+        status_label = "ok"
+        return reply, finish_reason if isinstance(finish_reason, str) else None
+    finally:
+        LLM_REQUESTS.labels(task=schema_name, status=status_label).inc()
+        LLM_LATENCY.labels(task=schema_name).observe(time.perf_counter() - started)
 
 
 def request_structured_reply(
@@ -214,9 +225,9 @@ def request_agent_step(
         "You are an Enterprise AI Operations Copilot agent. Answer English and Hinglish questions accurately.\n"
         "Use the provided tools and call multiple tools across steps whenever needed (for example, combine employee lookup, policy search, or calculation).\n"
         "Rules:\n"
-        "- Choose action=\"call_tool\" with tool, arguments object, and top-level short reason, OR action=\"final\" with a concise answer in the user's language.\n"
+        "- Choose action=\"call_tool\" with tool, arguments object, and top-level short reason, OR action=\"final\" with a concise answer in English.\n"
         "- Put ONLY documented tool parameters inside arguments; never include \"reason\", null, or empty optional keys inside arguments.\n"
-        "- If the user writes Roman Hinglish (Latin letters like \"kya\", \"hai\", \"mein\", \"kaun\"), ALWAYS answer in Roman Hinglish (Latin letters) — NEVER Devanagari script.\n"
+        "- Always write the final answer in plain English, even for Hindi or Hinglish questions. Use English words and Latin letters.\n"
         "- For capability questions (\"what can you do\", \"kya kar sakte ho\"), call get_capabilities. For Hinglish employee lookups (\"Finance me kaun kaun hai?\", \"Sales mein kaun?\"), call get_employees. For hypotheticals (\"if one moves\", \"agar 2 log aur\"), call simulate_headcount_change with move OR add (not both).\n"
         "- Ground every employee fact, policy rule, citation, percentage, and total strictly in tool outputs.\n"
         "- Employee records store only id, name, and department. Never invent salary, join date, manager, leave usage, claim history, or unstated policy rules.\n"
@@ -226,23 +237,51 @@ def request_agent_step(
         f"Available tools:\n{tools_text}"
     )
 
-    tool_name_schema: dict = {"type": "string"}
-    if tool_names:
-        tool_name_schema["enum"] = list(dict.fromkeys(tool_names))
+    call_branches: list[dict] = []
+    if isinstance(tool_descriptions, (list, tuple)):
+        seen_names: set[str] = set()
+        for item in tool_descriptions:
+            if (
+                isinstance(item, dict)
+                and isinstance(item.get("name"), str)
+                and item["name"].strip()
+                and isinstance(item.get("parameters"), dict)
+            ):
+                name = item["name"].strip()
+                if name in seen_names:
+                    continue
+                seen_names.add(name)
+                call_branches.append({
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["call_tool"]},
+                        "tool": {"type": "string", "enum": [name]},
+                        "arguments": item["parameters"],
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["action", "tool", "arguments", "reason"],
+                    "additionalProperties": False,
+                })
+
+    if not call_branches:
+        tool_name_schema: dict = {"type": "string"}
+        if tool_names:
+            tool_name_schema["enum"] = list(dict.fromkeys(tool_names))
+        call_branches.append({
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["call_tool"]},
+                "tool": tool_name_schema,
+                "arguments": {"type": "object"},
+                "reason": {"type": "string"},
+            },
+            "required": ["action", "tool", "arguments", "reason"],
+            "additionalProperties": False,
+        })
 
     schema = {
         "anyOf": [
-            {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["call_tool"]},
-                    "tool": tool_name_schema,
-                    "arguments": {"type": "object"},
-                    "reason": {"type": "string"},
-                },
-                "required": ["action", "tool", "arguments", "reason"],
-                "additionalProperties": False,
-            },
+            *call_branches,
             {
                 "type": "object",
                 "properties": {
@@ -325,6 +364,7 @@ Compare team sizes across departments. -> analytics
 
 def request_policy_answer(question, context):
     instructions = """Answer the question using only the numbered policy excerpts [1] and [2].
+Write the answer in English, regardless of the question's language.
 Understand paraphrases and typos:
 - "vacation without losing pay", "paid vacation", "PTO", "holiday" -> Annual Leave
 - "feeling unwell", "ill", "sick", "bimar" -> Sick Leave
@@ -412,6 +452,7 @@ def request_sql(question):
 
 def request_sql_answer(question, rows):
     instructions = """
+    Write the answer in English, regardless of the question's language.
     Answer the question using only the database result rows.
     Use the exact numbers and names found in those rows.
     Give a concise human-readable answer (e.g., "Asha (Sales), Ravi (Sales), Meera (Finance)").
@@ -464,7 +505,76 @@ Employee database: search employee names, departments and headcounts.
 Policy search: annual leave, sick leave, travel and equipment reimbursement.
 When asked what you can do, accurately describe both tools as available application capabilities.
 For greetings and general concepts, answer naturally and directly from general knowledge.
-Use the user's language where possible and answer in one to three concise sentences.
+Always answer in English in one to three concise sentences, even for Hindi or Hinglish questions.
+Do not invent other company data, policies, or claims about actions performed."""
+    schema = {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+        "additionalProperties": False,
+    }
+    context = format_history(history)
+    message = f"Conversation so far:\n{context}\nCurrent user question: {question}" if context else question
+    return request_structured_reply(message, instructions, schema, "general_answer", max_tokens=200)
+
+
+
+def request_sql_answer(question, rows):
+    instructions = """
+    Write the answer in English, regardless of the question's language.
+    Answer the question using only the database result rows.
+    Use the exact numbers and names found in those rows.
+    Give a concise human-readable answer (e.g., "Asha (Sales), Ravi (Sales), Meera (Finance)").
+    Do NOT echo the question, do NOT paste "Result preview: [...]", and do NOT output raw JSON.
+    If the preview is incomplete, do not infer missing data.
+    """
+    schema = {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+        "additionalProperties": False,
+    }
+    message = (
+        f"Question: {question}\n"
+        f"Result row count: {len(rows)}\n"
+        f"Result preview (up to 25 rows): {json.dumps(rows[:25], default=str)}"
+    )
+    return request_structured_reply(message, instructions, schema, "sql_answer", max_tokens=160)
+
+
+def format_history(history):
+    return "\n".join(f"{message['role']}: {message['content']}" for message in history[-12:])
+
+
+def request_rewrite(question, history):
+    instructions = """
+    Rewrite an incomplete follow-up into a standalone question using the conversation.
+    Output ONLY the rewritten standalone question. Do NOT add parenthetical notes,
+    explanations, prior answers, or repeat the original follow-up question in parentheses.
+    Preserve the user's intent, requested scope, quantities and filters.
+    Resolve only references supported by the conversation. If the question is
+    already clear or the reference cannot be resolved, return it unchanged.
+    Do not answer the question or introduce new facts.
+    Example: after "Who works in Sales?", "Aur Finance mein?" -> "Who works in Finance?"
+    Example: if Sales was discussed first and Finance second, "What percentage is in that first department?" -> "What percentage of the total workforce is in Sales?"
+    """
+    schema = {
+        "type": "object",
+        "properties": {"question": {"type": "string"}},
+        "required": ["question"],
+        "additionalProperties": False,
+    }
+    message = f"Conversation:\n{format_history(history)}\nFollow-up question: {question}"
+    return request_structured_reply(message, instructions, schema, "question_rewrite", max_tokens=120)
+
+
+def request_general_answer(question, history=()):
+    instructions = """You are the Enterprise AI Operations Copilot. The application has two tools:
+Employee database: search employee names, departments and headcounts.
+Policy search: annual leave, sick leave, travel and equipment reimbursement.
+When asked what you can do, accurately describe both tools as available application capabilities.
+For greetings and general concepts, answer naturally and directly from general knowledge.
+Always answer in English in one to three concise sentences, even for Hindi or Hinglish questions.
 Do not invent other company data, policies, or claims about actions performed."""
     schema = {
         "type": "object",

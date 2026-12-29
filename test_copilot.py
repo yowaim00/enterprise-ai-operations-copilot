@@ -42,7 +42,7 @@ class CopilotTest(unittest.TestCase):
         state = {"route": "analytics", "sql": "SELECT COUNT(*) FROM employees", "rows": [{"count": 3}], "answer": "AI is artificial intelligence."}
         result = validate_response(state)
         self.assertFalse(result["validation"]["passed"])
-        self.assertIn('"count": 3', result["answer"])
+        self.assertEqual(result["answer"], "The count is 3.")
 
     def test_response_validation_detects_uncited_policy_numbers(self):
         state = {"route": "policy", "sources": [{"document": "leave.md"}], "evidence_text": "Employees receive 10 days of sick leave.", "answer": "Employees receive 10 sick days and 18 annual days."}
@@ -156,7 +156,7 @@ class CopilotTest(unittest.TestCase):
             patch.dict(os.environ, {"USE_SQL_ANALYTICS": "1", "USE_LOCAL_MODEL": "0"}),
             patch("sql_analytics.request_sql", return_value='{"sql":"' + sql + '"}'),
             patch("sql_analytics.execute_read_only_query") as database,
-            patch("sql_analytics.request_sql_answer") as summarize,
+            patch("magnitude_client.request_sql_answer") as summarize,
         ):
             for sales, finance, expected in (
                 (2, 1, "Sales has 1 more employee than Finance."),
@@ -278,7 +278,8 @@ class CopilotTest(unittest.TestCase):
 
         bad = validate_response({**state, "answer": "Everything looks great today."})
         self.assertFalse(bad["validation"]["passed"])
-        self.assertIn("Database result:", bad["answer"])
+        self.assertIn("Meera (Finance)", bad["answer"])
+        self.assertNotIn("{", bad["answer"])
 
     def test_response_validation_derived_arithmetic_and_refutation(self):
         leave_evidence = (
@@ -759,6 +760,19 @@ class Phase2ToolAgentTest(unittest.TestCase):
         self.assertEqual(store.get_state("analyst", sid), {"last_departments": ["Sales", "Finance"]})
         self.assertEqual(store.get_state("admin", sid), {})
 
+    def test_agent_uses_english_tool_summary_for_devanagari_answer(self):
+        with (
+            patch("agent_tools.database.fetch_department_counts", side_effect=self._mock_dept_counts),
+            patch("agent_loop.request_agent_step", side_effect=[
+                {"action": "call_tool", "tool": "get_headcount", "arguments": {"departments": ["Finance"]}},
+                {"action": "final", "answer": "Finance \u092e\u0947\u0902 1 employee."},
+            ]),
+        ):
+            result = agent_loop.tool_agent_graph.invoke({"question": "Finance me kitne log hain?"})
+        self.assertIn("Finance: 1", result["answer"])
+        self.assertNotRegex(result["answer"], r"[\u0900-\u097f]")
+        self.assertTrue(result["validation"]["passed"])
+
     def test_agent_loop_chaining_guard_duplicate_and_errors(self):
         # Q18 instant write refusal with zero LLM calls
         with patch("agent_loop.request_agent_step") as llm:
@@ -776,7 +790,7 @@ class Phase2ToolAgentTest(unittest.TestCase):
             patch.dict(
                 agent_tools.TOOL_REGISTRY,
                 {
-                    "search_policy": lambda query, top_k=2: {
+                    "search_policy": lambda query, top_k=2, rule_id=None: {
                         "ok": True,
                         "summary": "Found Annual Leave (18 days/year).",
                         "data": {
@@ -792,18 +806,14 @@ class Phase2ToolAgentTest(unittest.TestCase):
                     }
                 },
             ),
-            patch(
-                "agent_loop.request_agent_step",
-                side_effect=[
-                    {"action": "call_tool", "tool": "get_employees", "arguments": {"name": "Meera"}, "reason": "check Meera"},
-                    {"action": "call_tool", "tool": "search_policy", "arguments": {"query": "annual leave"}, "reason": "check policy"},
-                    {"action": "final", "answer": "Meera is in Finance. Full-time employees receive 18 days of annual leave, but individual leave usage is unavailable."},
-                ],
-            ),
+            patch("agent_loop.request_agent_step") as model,
         ):
             q12 = agent_loop.tool_agent_graph.invoke(
                 {"question": "Is Meera eligible for the 18 annual leaves, and how many has she used?"}
             )
+        model.assert_not_called()
+        self.assertIn("not available", q12["answer"])
+        self.assertIn("18 days", q12["answer"])
         self.assertEqual([t["tool"] for t in q12["tool_calls"]], ["get_employees", "search_policy"])
         self.assertEqual(q12["route"], "analytics")
         self.assertTrue(q12["validation"]["passed"], msg=q12)
@@ -954,10 +964,11 @@ class Phase2ToolAgentTest(unittest.TestCase):
                 return_value='{"sql": "SELECT COUNT(*) AS employee_count FROM public.employees"}',
             ),
             patch("sql_analytics.execute_read_only_query", return_value=[{"employee_count": 3}]) as db_exec,
-            patch("sql_analytics.request_sql_answer", return_value='{"answer": "There are 3 employees."}'),
+            patch("magnitude_client.request_sql_answer") as summarize,
         ):
             ok_res = run_sql_analytics("How many employees?")
         db_exec.assert_called_once()
+        summarize.assert_not_called()
         self.assertTrue(ok_res["executed"])
 
     def test_round2_agent_loop_merges_rows_and_separates_evidence_numbers(self):
@@ -978,10 +989,14 @@ class Phase2ToolAgentTest(unittest.TestCase):
         self.assertTrue(q37["validation"]["passed"], msg=q37)
 
         # Clean policy evidence_text (no raw JSON) + extra_evidence_numbers validates 390 and omits JSON on fallback
-        policy_mock = lambda query, top_k=2: {
+        policy_mock = lambda query, top_k=2, rule_id=None: {
             "ok": True,
             "summary": "Found Travel Reimbursement ($150 per trip).",
-            "data": {"query": query, "sections": [{"document": "expense_policy.pdf", "section": "Travel Reimbursement", "distance": 0.34}], "rules": {}, "not_specified": {}},
+            "data": {"query": query, "sections": [{
+                "document": "expense_policy.pdf", "section": "Travel Reimbursement",
+                "rule_id": "travel_reimbursement", "distance": 0.34,
+                "body": "Employees can claim up to $150 per trip for work-related travel.",
+            }], "rules": {}, "not_specified": {}},
             "sources": [{"document": "expense_policy.pdf", "section": "Travel Reimbursement", "page": 1}],
             "sql": None,
             "rows": [],
@@ -989,16 +1004,12 @@ class Phase2ToolAgentTest(unittest.TestCase):
         }
         with (
             patch.dict(agent_tools.TOOL_REGISTRY, {"search_policy": policy_mock}),
-            patch(
-                "agent_loop.request_agent_step",
-                side_effect=[
-                    {"action": "call_tool", "tool": "search_policy", "arguments": {"query": "travel"}, "reason": "policy"},
-                    {"action": "call_tool", "tool": "evaluate_capped_claims", "arguments": {"claims": [90, 210, 150], "cap_per_unit": 150, "unit": "per_trip"}, "reason": "cap"},
-                    {"action": "final", "answer": "Max reimbursable total is $390 ($60 over the limit)."},
-                ],
-            ),
+            patch("agent_loop.request_agent_step") as model,
         ):
             q06 = agent_loop.tool_agent_graph.invoke({"question": "3 work trips, claims $90, $210, $150. Max?"})
+        model.assert_not_called()
+        self.assertIn("$90 + $150 + $150 = $390", q06["answer"])
+        self.assertEqual(q06["sources"][0]["page"], 1)
         self.assertNotIn("{", q06["evidence_text"])
         self.assertIn("390", q06["extra_evidence_numbers"])
         self.assertNotIn("0.34", q06["extra_evidence_numbers"])
@@ -1020,23 +1031,58 @@ class Phase2ToolAgentTest(unittest.TestCase):
         self.assertFalse(bad["validation"]["passed"])
         self.assertNotIn("{", bad["answer"])
 
+    def test_equipment_expenses_share_one_annual_limit(self):
+        with (
+            patch("agent_tools.get_connection") as connect,
+            patch("agent_loop.request_agent_step") as model,
+        ):
+            connection = connect.return_value.__enter__.return_value
+            connection.execute.return_value.fetchall.return_value = [
+                ("expense_policy.pdf", "Equipment Reimbursement",
+                 "Employees can claim up to $100 per year for approved work equipment. "
+                 "Ask your manager for approval before purchasing.", 2)
+            ]
+            result = agent_loop.tool_agent_graph.invoke({
+                "question": "I bought an $80 monitor in January and a $60 chair in March. "
+                            "Can I claim the full $140? What approval do I need?"
+            })
+        model.assert_not_called()
+        self.assertEqual(result["sources"], [
+            {"document": "expense_policy.pdf", "section": "Equipment Reimbursement", "page": 2}
+        ])
+        self.assertEqual(result["tool_calls"][1]["arguments"]["unit"], "per_year")
+        self.assertEqual(result["tool_calls"][1]["arguments"]["claims"], [80, 60])
+        self.assertIn("$100 is the maximum", result["answer"])
+        self.assertIn("$40 above the limit", result["answer"])
+        self.assertIn("approval before purchasing", result["answer"])
+        self.assertTrue(result["validation"]["passed"], msg=result)
+
+    def test_missing_travel_policy_skips_calculation(self):
+        with (
+            patch("agent_tools.get_connection") as connect,
+            patch("agent_loop.request_agent_step") as model,
+        ):
+            connect.return_value.__enter__.return_value.execute.return_value.fetchall.return_value = []
+            result = agent_loop.tool_agent_graph.invoke({
+                "question": "I spent $90, $210 and $150 on three eligible work trips. What's the maximum I can claim back?"
+            })
+        model.assert_not_called()
+        self.assertEqual([call["tool"] for call in result["tool_calls"]], ["search_policy"])
+        self.assertIn("could not verify", result["answer"])
+        self.assertNotIn("$0", result["answer"])
+
     def test_dec25_replay_filter_validation_and_followup_resolution(self):
-        # Q25: spurious name_prefix='Finance' matching department is stripped -> returns Meera
+        # Q25: a direct roster request must ignore the previous department.
         with (
             patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees),
-            patch(
-                "agent_loop.request_agent_step",
-                side_effect=[
-                    {
-                        "action": "call_tool",
-                        "tool": "get_employees",
-                        "arguments": {"department": "Finance", "name_prefix": "Finance"},
-                    },
-                    {"action": "final", "answer": "Meera works in Finance."},
-                ],
-            ),
+            patch("agent_loop.request_agent_step") as model,
         ):
-            q25 = agent_loop.tool_agent_graph.invoke({"question": "Finance me kaun kaun hai?"})
+            q25 = agent_loop.tool_agent_graph.invoke({
+                "question": "Finance me kaun kaun hai?",
+                "session_state": {"last_departments": ["Sales", "Finance"]},
+            })
+        model.assert_not_called()
+        self.assertEqual(q25["answer"], "Finance: Meera.")
         self.assertNotIn("name_prefix", q25["tool_calls"][0]["arguments"])
         self.assertEqual([r["name"] for r in q25["rows"]], ["Meera"])
         self.assertTrue(q25["validation"]["passed"], msg=q25)
@@ -1098,9 +1144,11 @@ class Phase2ToolAgentTest(unittest.TestCase):
                     {
                         "action": "call_tool",
                         "tool": "simulate_headcount_change",
-                        "arguments": {"add_to": "Finance", "add_count": 2},
+                        "arguments": {
+                            "add_to": "Finance", "add_count": 2,
+                            "employee_name": "Agar", "exclude_departments": ["Finance"],
+                        },
                     },
-                    {"action": "final", "answer": "Hypothetically Sales would be 4 and Finance 1 (ratio 4:1). Actual counts are Sales 2 and Finance 1 (ratio 2:1)."},
                 ],
             ),
         ):
@@ -1108,7 +1156,12 @@ class Phase2ToolAgentTest(unittest.TestCase):
                 "question": "agar 2 log aur join kare unme, to Finance ke comparison me ratio kya hoga",
                 "session_state": q26["updated_session_state"],
             })
-        self.assertEqual(q27["tool_calls"][0]["arguments"]["add_to"], "Sales")
+        self.assertEqual(q27["tool_calls"][0]["arguments"], {"add_to": "Sales", "add_count": 2})
+        self.assertEqual(
+            q27["answer"],
+            "Hypothetical headcount. Sales 4, Finance 1. Sales:Finance ratio 4:1. "
+            "Current headcount. Sales 2, Finance 1. Sales:Finance ratio 2:1.",
+        )
         self.assertTrue(q27["validation"]["passed"], msg=q27)
 
         # Q27 ambiguous when last_departments has 2 entries -> asks clarification instead of guessing
@@ -1121,26 +1174,31 @@ class Phase2ToolAgentTest(unittest.TestCase):
         self.assertIsNotNone(amb_clarify)
         self.assertIn("Which department", amb_clarify)
 
-        # Q28: 'aur abhi actual me?' redirects simulate_headcount_change -> get_headcount (actual 2:1 only)
+        # Q28 reads fresh counts and never asks the model to restate the simulation.
         with (
-            patch("agent_tools.database.fetch_employees", side_effect=self._mock_fetch_employees),
             patch("agent_tools.database.fetch_department_counts", return_value=dept_counts),
-            patch(
-                "agent_loop.request_agent_step",
-                side_effect=[
-                    {
-                        "action": "call_tool",
-                        "tool": "simulate_headcount_change",
-                        "arguments": {"add_to": "Sales", "add_count": 2},
-                    },
-                    {"action": "final", "answer": "Actually Sales has 2 and Finance has 1 (ratio 2:1)."},
-                ],
-            ),
+            patch("agent_loop.request_agent_step") as model,
         ):
             q28 = agent_loop.tool_agent_graph.invoke({
                 "question": "aur abhi actual me?",
                 "session_state": q27["updated_session_state"],
             })
+        model.assert_not_called()
         self.assertEqual(q28["tool_calls"][0]["tool"], "get_headcount")
-        self.assertNotIn("4:1", q28["answer"])
+        self.assertEqual(q28["answer"], "Current headcount. Sales 2, Finance 1. Sales:Finance ratio 2:1.")
+        self.assertEqual(q28["validation"]["warnings"], [])
         self.assertTrue(q28["validation"]["passed"], msg=q28)
+
+    def test_actual_ratio_uses_fresh_counts_in_requested_order(self):
+        rows = [{"department": "Sales", "count": 4}, {"department": "Finance", "count": 2}]
+        with (
+            patch("agent_tools.database.fetch_department_counts", return_value=rows),
+            patch("agent_loop.request_agent_step") as model,
+        ):
+            result = agent_loop.tool_agent_graph.invoke({
+                "question": "And right now?",
+                "session_state": {"last_simulated_pair": ["Finance", "Sales"]},
+            })
+        model.assert_not_called()
+        self.assertEqual(result["answer"], "Current headcount. Finance 2, Sales 4. Finance:Sales ratio 1:2.")
+        self.assertTrue(result["validation"]["passed"], msg=result)

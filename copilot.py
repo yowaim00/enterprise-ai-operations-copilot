@@ -7,6 +7,7 @@ import psycopg
 from langgraph.graph import END, START, StateGraph
 
 from database import count_employees
+from db_pool import get_connection
 from interpret_question import read_department
 from magnitude_client import (
     SUPPORTED_DEPARTMENTS,
@@ -260,7 +261,7 @@ def answer_policy(state: ChatState) -> ChatState:
 
     if os.getenv("USE_SEMANTIC_POLICY") == "1":
         try:
-            with psycopg.connect(connect_timeout=5) as connection:
+            with get_connection(connect_timeout=5) as connection:
                 result = generate_policy_reply(question, connection)
         except (ModelReplyError, json.JSONDecodeError):
             return {"answer": "The policy model is temporarily unavailable. Please try again.", "sources": []}

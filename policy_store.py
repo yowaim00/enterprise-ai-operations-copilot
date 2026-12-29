@@ -1,9 +1,12 @@
 import hashlib
 import math
+import os
 import re
 
 import psycopg
 
+from db_pool import get_connection
+from metrics import RAG_REQUESTS, RAG_TOP_SCORE
 from read_policy import PolicySection
 from telemetry import tracer
 
@@ -83,7 +86,7 @@ def find_policy_section(question: str) -> PolicySection | None:
     if not terms.intersection({"annual", "sick", "travel", "equipment", "reimbursement"}):
         return None
 
-    with psycopg.connect(connect_timeout=5) as connection:
+    with get_connection(connect_timeout=5) as connection:
         rows = connection.execute(
             """SELECT document, section, body, page, embedding <=> %s::vector AS distance
                FROM public.policy_sections ORDER BY distance, document, section, page LIMIT 2""",
@@ -117,10 +120,37 @@ def index_semantic_embeddings(connection):
         )
 
 
-def retrieve_semantic_sections(question, connection):
+def policy_distance_threshold():
+    """Maximum cosine distance. Smaller values require a closer match."""
+    threshold = float(os.getenv("POLICY_DISTANCE_THRESHOLD", "0.40"))
+    if not 0 <= threshold <= 2:
+        raise ValueError("POLICY_DISTANCE_THRESHOLD must be between 0 and 2.")
+    return threshold
+
+
+def _semantic_query(question):
+    # Expand local wording for retrieval only. The answer still uses the original question.
+    text = re.sub(r"\b(?:b[iy]m[aá]r[i]?|beemar[i]?)\b", "sick", question, flags=re.I)
+    text = re.sub(r"\bchh?utti(?:yan)?\b", "leave", text, flags=re.I)
+    text = re.sub(r"\bkitn[iea]\b", "how many", text, flags=re.I)
+    text = re.sub(r"\b(?:milti|milta|milte)\s+ha(?:i|in)\b", "are available", text, flags=re.I)
+    return text
+
+
+def retrieve_semantic_sections(question, connection, top_k=2):
     from embeddings import embed_query
 
-    vector = embed_query(question)
+    threshold = policy_distance_threshold()
+    # A nearby vector cannot establish coverage of a different benefit or a caregiver.
+    if re.search(r"\b(?:remote work|work from home|parking|caregiver|family leave|parental leave)\b", question, re.I):
+        RAG_REQUESTS.labels(outcome="topic_excluded").inc()
+        return []
+    if re.search(r"\b(?:parent|father|mother|dad|mom|papa|mummy|family member)\b", question, re.I) and re.search(
+        r"\b(?:sick|ill|hospital|care|leave|chh?utti)\b", question, re.I
+    ):
+        RAG_REQUESTS.labels(outcome="topic_excluded").inc()
+        return []
+    vector = embed_query(_semantic_query(question))
 
     rows = connection.execute(
         """
@@ -129,12 +159,18 @@ def retrieve_semantic_sections(question, connection):
         FROM public.policy_sections
         WHERE semantic_embedding IS NOT NULL
         ORDER BY distance
-        LIMIT 2
+        LIMIT %s
         """,
-        (str(vector),),
+        (str(vector), top_k),
     ).fetchall()
 
-    return rows
+    if rows and isinstance(rows[0][4], (int, float)):
+        similarity = max(0.0, min(1.0, 1.0 - float(rows[0][4])))
+        RAG_TOP_SCORE.observe(similarity)
+
+    filtered = [row for row in rows if row[4] is not None and row[4] <= threshold]
+    RAG_REQUESTS.labels(outcome="answered" if filtered else "no_context").inc()
+    return filtered
 
 def build_policy_context(rows):
     excerpts = []

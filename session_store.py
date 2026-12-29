@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import os
+import time
 from functools import lru_cache
 from uuid import UUID
 
@@ -12,6 +13,7 @@ logger = logging.getLogger(__name__)
 SESSION_TTL = 3600
 CACHE_TTL = 60
 HISTORY_MAX_TURNS = 10
+DEFAULT_RATE_LIMIT_PER_MINUTE = 30
 
 
 @lru_cache(maxsize=1)
@@ -103,6 +105,54 @@ class SessionStore:
         except (RedisError, ValueError, TypeError):
             logger.warning("redis_state_write_unavailable")
 
+    def clear_session(self, username: str, session_id: UUID) -> None:
+        """Clear the caller's Redis session memory, history, and tool-agent state."""
+        if self.client is None:
+            return
+        try:
+            self.client.delete(
+                memory_key(username, session_id),
+                history_key(username, session_id),
+                state_key(username, session_id),
+            )
+        except RedisError:
+            logger.warning("redis_session_clear_unavailable")
+
+    def check_rate_limit(
+        self, username: str, limit_per_minute: int = DEFAULT_RATE_LIMIT_PER_MINUTE
+    ) -> tuple[bool, int, int]:
+        """Fixed 60s window limiter per user; fails open if Redis is unavailable."""
+        if limit_per_minute <= 0:
+            return True, 0, 60
+        if self.client is None:
+            return True, limit_per_minute, 60
+        now = int(time.time())
+        window = now // 60
+        reset_seconds = max(1, 60 - (now % 60))
+        key = rate_limit_key(username, window)
+        try:
+            with self.client.pipeline() as pipeline:
+                pipeline.incr(key)
+                pipeline.expire(key, 61)
+                count, _ = pipeline.execute()
+        except RedisError:
+            logger.warning("redis_rate_limit_unavailable")
+            return True, limit_per_minute, reset_seconds
+        if int(count) > limit_per_minute:
+            return False, 0, reset_seconds
+        return True, max(0, limit_per_minute - int(count)), reset_seconds
+
+    def invalidate_answer_cache(self) -> int:
+        """Delete cached policy answers after document ingestion or deletion."""
+        if self.client is None:
+            return 0
+        try:
+            keys = list(self.client.scan_iter("ops:cache:*", count=500))
+            return int(self.client.delete(*keys)) if keys else 0
+        except RedisError:
+            logger.warning("redis_cache_invalidation_unavailable")
+            return 0
+
 
 def memory_key(username: str, session_id: UUID) -> str:
     return f"ops:memory:{username}:{session_id}"
@@ -114,6 +164,10 @@ def history_key(username: str, session_id: UUID) -> str:
 
 def state_key(username: str, session_id: UUID) -> str:
     return f"ops:state:{username}:{session_id}"
+
+
+def rate_limit_key(username: str, window: int) -> str:
+    return f"ops:ratelimit:{username}:{window}"
 
 
 def cache_key(username: str, question: str) -> str:

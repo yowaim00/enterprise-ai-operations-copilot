@@ -1,4 +1,3 @@
-import json
 import re
 from decimal import Decimal
 
@@ -104,7 +103,6 @@ ENTITY_STOPWORDS = {
     "versus", "vs", "only", "exclude", "excluding", "except", "without", "dont", "don",
     "total", "count", "headcount", "percentage", "percent", "ratio", "move", "transfer",
 }
-KNOWN_ENTITY_NAMES = ("asha", "ravi", "meera", "priya")
 PRESENCE_NEGATION = re.compile(
     r"\b(?:"
     r"not\s+(?:present|found|in|listed|recorded)|"
@@ -192,10 +190,6 @@ def _extract_queried_employee_names(question_text):
             continue
         seen.add(low)
         candidates.append(token)
-    for name in KNOWN_ENTITY_NAMES:
-        if name not in seen and re.search(rf"\b{re.escape(name)}\b", question_text, re.IGNORECASE):
-            seen.add(name)
-            candidates.append(name.capitalize())
     return candidates
 
 
@@ -308,6 +302,103 @@ def department_counts(query, rows):
     return counts
 
 
+def _contradicts_rows(rows, answer):
+    """Check the association, not just whether a number or name appears somewhere."""
+    counts = {
+        row["department"].casefold(): row["count"]
+        for row in rows if row.get("department") and "count" in row
+    }
+    people = {
+        (row["name"].casefold(), row["department"].casefold())
+        for row in rows if row.get("name") and row.get("department")
+    }
+    if counts:
+        for dept, count in re.findall(
+            r"\b([\w-]+)\s+(?:has|employs|has a headcount of)\s+(\d+)\s+(?:employees?|people|staff)\b",
+            answer, re.I,
+        ):
+            if dept.casefold() in counts and counts[dept.casefold()] != int(count):
+                return True
+    if people:
+        for name, department in re.findall(
+            r"\b([\w-]+)\s+(?:works in|belongs to|is in)\s+([\w-]+)", answer, re.I
+        ):
+            if (name.casefold(), department.casefold()) not in people:
+                return True
+    return False
+
+
+def describe_rows(rows):
+    """Render only supported result shapes. Keep raw records in the evidence panel."""
+    if not rows:
+        return "No matching employee records were found."
+    if all(row.get("name") for row in rows):
+        people = [
+            f"{row['name']} ({row['department']})" if row.get("department") else row["name"]
+            for row in rows
+        ]
+        return "Matching employees: " + ", ".join(people) + "."
+    if all("department" in row and len(row) == 2 for row in rows):
+        fields = [key for key in rows[0] if key != "department"]
+        field = fields[0]
+        if all(isinstance(row.get(field), int) for row in rows):
+            return "Employee counts: " + ", ".join(
+                f"{row['department']}: {row[field]}" for row in rows
+            ) + "."
+    if len(rows) == 1 and len(rows[0]) == 1:
+        key, value = next(iter(rows[0].items()))
+        if isinstance(value, (int, float, Decimal)) or (
+            isinstance(value, str) and re.fullmatch(r"-?\d+(?:\.\d+)?", value)
+        ):
+            if "percent" in key.lower():
+                return f"The percentage is {value}%."
+            return f"The {key.replace('_', ' ')} is {value}."
+    return "I could not verify a summary of the employee results. Please rephrase the question."
+
+
+def contains_raw_data(answer):
+    return bool(re.search(r"[{}]|\[\s*(?:[\"'\[]|\d+\s*,)|\bDatabase result\s*:", answer, re.I))
+
+
+_COMPANY_CLAIM = re.compile(
+    r"\b(?:salary|salaries|payroll|compensation|wages?|headcount|employees?|staff|department|"
+    r"leave|leaves|pto|vacation|chh?utti|reimburs\w*|entitlement|carry[ -]?forward|"
+    r"roll[ -]?over|manager|supervisor|joining date|company policy|our policy|benefits?)\b"
+    r"|\b(?:works?\s+(?:in|for|at)|belongs?\s+to|reports?\s+to|employs|earns?|"
+    r"kaun\s+kaun|kitne\s+log|kaam\s+kart\w*)\b",
+    re.I,
+)
+_GENERAL_QUESTION = re.compile(
+    r"^\s*(?:explain|define|what (?:is|are|does)|how (?:does|do|could)|"
+    r"why (?:do|does)|what can you|can you help|tum kya|bhai tu kya|"
+    r"write|draft|compose|give me (?:an example|ideas))\b",
+    re.I,
+)
+_SPECIFIC_CLAIM = re.compile(
+    r"\b(?:our|your|the company|company's|my|this company)\b.{0,30}\b(?:policy|employees?|leave|staff|benefits?)\b"
+    r"|\b(?:works? in|reports? to|earns?|employs|belongs? to|carry[ -]?forward|roll[ -]?over)\b"
+    r"|\b(?:has|have|gets?|receive[sd]?|allowed|eligible|entitled|can claim|can take)\b.{0,30}\b(?:days?|employees?|staff|people|leave|dollars?)\b"
+    r"|\b(?:salary|headcount|leave|reimbursement|employees?|staff|team|department)\b.{0,28}\d"
+    r"|\b\d+\s+(?:employees?|staff|people|paid days?|days? of leave)\b|[$£€]\s*\d",
+    re.I,
+)
+
+
+def _ungrounded_company_answer(state, question, answer):
+    if state.get("route_method") == "guardrail" or state.get("sources") or state.get("rows"):
+        return False
+    if any(call.get("ok") and call.get("tool") in {
+        "get_employees", "get_headcount", "query_employees_sql",
+        "simulate_headcount_change", "search_policy",
+    } for call in state.get("tool_calls", [])):
+        return False
+    if _COMPANY_CLAIM.search(answer) and _SPECIFIC_CLAIM.search(answer):
+        return True
+    if _GENERAL_QUESTION.search(question) and not _SPECIFIC_CLAIM.search(question):
+        return False
+    return bool(_COMPANY_CLAIM.search(question) or _COMPANY_CLAIM.search(answer))
+
+
 def validate_response(state, extra_evidence_numbers=None):
     answer = state.get("answer", "").strip()
     checks = {"non_empty": bool(answer)}
@@ -319,6 +410,11 @@ def validate_response(state, extra_evidence_numbers=None):
         part for part in (state.get("question", ""), state.get("standalone_question", "")) if part
     )
     extra_nums = _normalize_extra_numbers(extra_evidence_numbers)
+
+    if "tool_calls" in state and _ungrounded_company_answer(state, question_text, answer):
+        checks["company_evidence"] = False
+        warnings.append("The answer had no supporting employee lookup or policy source.")
+        answer = "I could not verify that information in the employee records or company policies."
 
     if state["route"] == "policy" and state.get("sources"):
         evidence = state.get("evidence_text", "")
@@ -340,9 +436,12 @@ def validate_response(state, extra_evidence_numbers=None):
 
     if state["route"] == "analytics" and state.get("sql") and state.get("rows"):
         rows = state["rows"]
-        evidence = json.dumps(rows, default=str)
         mismatched = _find_entity_mismatches(question_text, rows, answer)
-        if mismatched:
+        if _contradicts_rows(rows, answer):
+            checks["entity_matches_rows"] = False
+            warnings.append("The answer assigned a name or count to the wrong department.")
+            answer = describe_rows(rows)
+        elif mismatched:
             checks["entity_matches_rows"] = False
             missing_text = ", ".join(mismatched)
             warnings.append(
@@ -350,10 +449,11 @@ def validate_response(state, extra_evidence_numbers=None):
             )
             answer = (
                 f"I could not verify {missing_text} in the returned employee records. "
-                f"Database result: {evidence}"
+                f"{describe_rows(rows)}"
             )
         else:
-            row_numbers = numbers(evidence) | extra_nums
+            row_numbers = {number for row in rows for value in row.values() for number in numbers(str(value))}
+            row_numbers.update(extra_nums)
             extra_text = state.get("evidence_text", "")
             if extra_text:
                 row_numbers.update(numbers(extra_text))
@@ -380,11 +480,21 @@ def validate_response(state, extra_evidence_numbers=None):
                 for row in rows
                 for value in row.values()
             )
-            grounded = number_grounded or text_grounded
+            refusal = (
+                re.search(r"\b(?:salary|salaries|compensation|payroll|wages?|manager|joining date|leave balance)\b", answer, re.I)
+                and re.search(r"\b(?:unavailable|not available|not recorded|not provided)\b", answer, re.I)
+                and not answer_numbers
+            )
+            grounded = number_grounded or text_grounded or bool(refusal)
             checks["answer_uses_result_rows"] = grounded
             if not supported or not grounded:
                 warnings.append("The generated answer could not be verified against the database rows.")
-                answer = "Database result: " + evidence
+                answer = describe_rows(rows)
+
+    if contains_raw_data(answer):
+        checks["plain_text"] = False
+        warnings.append("The response contained unformatted data.")
+        answer = describe_rows(state["rows"]) if state.get("rows") else "I could not verify a clear answer. Please rephrase the question."
 
     return {
         "answer": answer,

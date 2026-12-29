@@ -72,6 +72,22 @@ In a separate repeat check, seven difficult questions ran three times each. Befo
 
 Set `USE_TOOL_AGENT=1` to enable the LangGraph multi-tool loop (`agent_loop.py`) over eight typed, parameterized, read-only tools (`agent_tools.py`): employee lookup, headcount/comparison, read-only hypothetical simulation, policy search, safe AST arithmetic, capped reimbursement evaluation, truthful capabilities, and guarded SQL fallback. The LLM client (`magnitude_client.py`) is config-driven via `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, and `LLM_TIMEOUT_SECONDS`.
 
+For the model-enabled Compose demo, set `USE_TOOL_AGENT=1`, `USE_SQL_ANALYTICS=1`, `USE_LOCAL_MODEL=1` and `USE_SEMANTIC_POLICY=1` in the shell before starting Compose. The API receives all four flags. Bootstrap also receives the semantic flag and indexes missing policy embeddings. The first indexing run needs access to the FastEmbed model files. The default configuration keeps these flags off.
+
+Semantic search uses `POLICY_DISTANCE_THRESHOLD` (default `0.40`, range 0 to 2). Lower cosine distances mean closer matches. The cutoff applies to each returned section, including searches requesting more than two. An exact reimbursement lookup uses the named policy section directly.
+
+The cutoff was calibrated against the four demo sections with Nomic embeddings. After normalizing common Hinglish terms, the intended sections for 16 relevant questions scored 0.1299–0.3724. Three of 18 unrelated questions fell below 0.40, so the search also checks for uncovered topics. With both checks enabled, the intended section appeared in the top two for all 16 relevant questions and all 18 unrelated questions returned no sections. This is a calibration sample on the demo documents.
+
+| Question | Section with the lowest distance | Distance | Search outcome |
+| --- | --- | ---: | --- |
+| How many annual leave days do employees get? | Annual Leave | 0.1299 | Returned |
+| Bimar hone par kitni paid chutti milti hai? | Sick Leave | 0.2634 | Returned after normalization |
+| I feel unwell, how many days can I take off? | Sick Leave | 0.3724 | Returned |
+| What is the company's policy on parking? | Equipment Reimbursement | 0.3947 | Topic excluded |
+| Can I take leave to care for a sick parent? | Sick Leave | 0.3262 | Topic excluded |
+| How many employees are in the company database? | Annual Leave | 0.4173 | Above cutoff |
+| How do stars form? | Sick Leave | 0.5692 | Above cutoff |
+
 ```powershell
 .\.venv\Scripts\python.exe .\qa_dec24_eval.py --url http://127.0.0.1:8005 --mode both --output .local-tools/qa_dec24_results.json
 ```

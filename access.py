@@ -11,6 +11,8 @@ from passlib.context import CryptContext
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
+from db_pool import get_connection
+
 
 ISSUER = "ops-copilot"
 TOKEN_LIFETIME = timedelta(minutes=30)
@@ -52,7 +54,7 @@ DUMMY_HASH = hash_password("dummy-password-verification")
 
 def lookup_user(username: str) -> UserRecord | None:
     try:
-        with psycopg.connect(connect_timeout=5, row_factory=dict_row) as connection:
+        with get_connection(connect_timeout=5, row_factory=dict_row) as connection:
             row = connection.execute(
                 "SELECT username, hashed_password, role, is_active FROM auth.users WHERE username = %s",
                 (username,),
