@@ -5,7 +5,7 @@ on:
     paths: ["deploy/k8s/**", "deploy/terraform/**", "monitoring/**", "compose.yaml", ".github/workflows/infra.yml"]
   push:
     branches: [main]
-    paths: ["deploy/k8s/**", "deploy/terraform/**", "monitoring/**", "compose.yaml"]
+    paths: ["deploy/k8s/**", "deploy/terraform/**", "monitoring/**", "compose.yaml", ".github/workflows/infra.yml"]
 
 permissions:
   contents: read
