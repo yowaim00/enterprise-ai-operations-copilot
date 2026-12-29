@@ -1,0 +1,25 @@
+[project]
+name = "enterprise-ai-operations-copilot"
+version = "1.0.0"
+description = "Enterprise AI Operations Copilot with multi-tool LangGraph agent, semantic RAG, guarded SQL, and least-privilege DB security"
+requires-python = ">=3.13"
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+extend-exclude = [".venv", ".venv-ui", ".local-tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "SIM"]
+ignore = [
+  "S101",  # assert is fine in tests
+  "S608",  # dynamic SQL strings are AST-validated in sql_guardrails.py
+  "B008",  # FastAPI Depends()/File() defaults are idiomatic
+  "S105",  # non-secret token/key names
+  "S106",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"test_*.py" = ["S", "E501"]
+"qa_*.py" = ["S", "E501"]
+"evaluate.py" = ["S", "E501"]

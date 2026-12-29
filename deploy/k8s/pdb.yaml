@@ -1,0 +1,10 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: copilot
+  namespace: ops-copilot
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: ops-api

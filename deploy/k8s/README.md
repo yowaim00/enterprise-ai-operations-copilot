@@ -41,4 +41,15 @@ Keep the port forward running and open [the local API docs](http://127.0.0.1:800
 
 The database uses a local persistent volume and the API has readiness and liveness probes. This deployment serves the local demo with its synthetic data and predictable routing configuration.
 
+## Optional production hardening manifests
+
+Additional manifests live in `deploy/k8s/` and are grouped in `kustomization.yaml`:
+
+- `hpa.yaml`: `HorizontalPodAutoscaler` (`autoscaling/v2`), 2–8 replicas targeting 70% CPU / 80% memory (requires `metrics-server` and the resource requests in `api.yaml`).
+- `pdb.yaml`: `PodDisruptionBudget` keeping at least 1 API pod available during disruptions.
+- `networkpolicy.yaml`: default-deny ingress in `ops-copilot`, allowing API port `8000` from `ingress-nginx` and `monitoring`, and DB (`5432`) / Redis (`6379`) only from `app: ops-api` pods.
+- `ingress.yaml`: NGINX Ingress (`ops-copilot.local`) with `10m` upload limit (matching `MAX_UPLOAD_BYTES`) and per-IP rate limiting.
+
+Apply the full bundle with `kubectl apply -k deploy/k8s/` once an ingress controller, `metrics-server`, and a NetworkPolicy-capable CNI are installed.
+
 The image archive command targets the tested Windows x64 machine. Substitute the kind node's platform on another machine.
